@@ -22,6 +22,9 @@ import java.util.function.Function;
  * through the proxy. If the proxy fails the connection fails: it never falls back to a direct one.
  */
 public final class ProxyRouter extends ChannelOutboundHandlerAdapter {
+    /** Netty would wait 30 seconds for a dead proxy. */
+    private static final int CONNECT_TIMEOUT_MILLIS = 8000;
+
     private final ProxyConfig config;
     private final Function<ProxyFailure, String> describe;
 
@@ -32,7 +35,7 @@ public final class ProxyRouter extends ChannelOutboundHandlerAdapter {
 
     /** @param describe turns the reason into the text the player sees when the proxy cannot be reached */
     public static void install(ChannelPipeline pipeline, ProxyConfig config, Function<ProxyFailure, String> describe) {
-        if (config.isActive()) {
+        if (config.enabled()) {
             pipeline.addFirst("proxymod_router", new ProxyRouter(config, describe));
         }
     }
@@ -43,29 +46,36 @@ public final class ProxyRouter extends ChannelOutboundHandlerAdapter {
             ctx.connect(remote, local, promise);
             return;
         }
-        try {
-            ctx.pipeline().addBefore(ctx.name(), "proxymod_proxy", createHandler(config));
-        } catch (Exception e) {
-            fail(promise, e);
+        if (!config.isUsable()) {
+            fail(promise, ProxyFailure.NOT_CONFIGURED);
             ctx.close();
             return;
         }
+        try {
+            ctx.pipeline().addBefore(ctx.name(), "proxymod_proxy", createHandler(config));
+        } catch (Exception e) {
+            fail(promise, ProxyFailure.of(e));
+            ctx.close();
+            return;
+        }
+        ctx.channel().config().setConnectTimeoutMillis(CONNECT_TIMEOUT_MILLIS);
         ctx.connect(remote, local, ctx.newPromise().addListener(future -> {
             if (future.isSuccess()) {
                 promise.trySuccess();
             } else {
-                fail(promise, future.cause());
+                ProxyHost.forget();
+                fail(promise, ProxyFailure.of(future.cause()));
             }
         }));
     }
 
-    private void fail(ChannelPromise promise, Throwable error) {
+    private void fail(ChannelPromise promise, ProxyFailure failure) {
         // No cause on purpose: the game would show the text of the cause instead of this one.
-        promise.tryFailure(new ConnectException(describe.apply(ProxyFailure.of(error))));
+        promise.tryFailure(new ConnectException(describe.apply(failure)));
     }
 
     static ProxyHandler createHandler(ProxyConfig config) throws UnknownHostException {
-        InetSocketAddress proxy = new InetSocketAddress(InetAddress.getByName(config.host()), config.port());
+        InetSocketAddress proxy = new InetSocketAddress(ProxyHost.resolve(config.host()), config.port());
         boolean auth = config.hasCredentials();
         return switch (config.type()) {
             case SOCKS5 -> auth

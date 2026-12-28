@@ -1,5 +1,6 @@
 package com.xiantek.proxymod;
 
+import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.MutableComponent;
@@ -19,6 +20,11 @@ public final class Texts {
     }
 
     public static Component menuButton() {
-        return ProxyMod.config().isActive() ? of("Proxy: ON", "Proxy: WŁ.") : of("Proxy: OFF", "Proxy: WYŁ.");
+        ProxyConfig config = ProxyMod.config();
+        if (!config.enabled()) {
+            return of("Proxy: OFF", "Proxy: WYŁ.");
+        }
+        return config.isUsable() ? of("Proxy: ON", "Proxy: WŁ.")
+                : of("Proxy: ERROR", "Proxy: BŁĄD").withStyle(ChatFormatting.RED);
     }
 }

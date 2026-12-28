@@ -25,6 +25,8 @@ public final class ProxyScreen extends Screen {
     private Component status = Component.empty();
     /** Identifies the running test, so that a stale result is never shown for changed settings. */
     private int testId;
+    /** Settings whose proxy did not respond; pressing Done again saves them regardless. */
+    private ProxyConfig unreachable;
 
     private Button enabledButton;
     private Button typeButton;
@@ -61,6 +63,7 @@ public final class ProxyScreen extends Screen {
         enabledButton = addRenderableWidget(Button.builder(enabledText(), button -> {
             enabled = !enabled;
             button.setMessage(enabledText());
+            settingsChanged();
         }).bounds(x, y + 16, half, 20).build());
         typeButton = addRenderableWidget(Button.builder(typeText(), button -> {
             setType(type.next());
@@ -177,10 +180,32 @@ public final class ProxyScreen extends Screen {
             return;
         }
         ProxyConfig config = readFields();
-        if (config != null) {
-            ProxyMod.setConfig(config);
-            onClose();
+        if (config == null) {
+            return;
         }
+        if (!config.enabled() || config.equals(ProxyMod.config()) || config.equals(unreachable)) {
+            save(config);
+            return;
+        }
+        int id = ++testId;
+        status = Texts.of("Checking the proxy...", "Sprawdzanie proxy...").withStyle(ChatFormatting.YELLOW);
+        ProxyProbe.detect(config).whenComplete((detected, error) -> minecraft.execute(() -> {
+            if (id != testId) {
+                return;
+            }
+            if (error == null) {
+                save(config.withType(detected));
+            } else {
+                unreachable = config;
+                status = Texts.of("Proxy unreachable. Press Done again to save anyway",
+                        "Proxy nie odpowiada. Kliknij Gotowe, by i tak zapisać").withStyle(ChatFormatting.RED);
+            }
+        }));
+    }
+
+    private void save(ProxyConfig config) {
+        ProxyMod.setConfig(config);
+        onClose();
     }
 
     @Override

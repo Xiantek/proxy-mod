@@ -12,7 +12,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 abstract class ServerStatusPingerMixin {
     @Inject(method = "pingLegacyServer", at = @At("HEAD"), cancellable = true)
     private void proxymod$skipDirectPing(CallbackInfo ci) {
-        if (ProxyMod.config().isActive()) {
+        if (ProxyMod.config().enabled()) {
             ci.cancel();
         }
     }

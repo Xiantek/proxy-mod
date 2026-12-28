@@ -44,47 +44,22 @@ public final class ProxyTester {
     public record Result(ProxyType type, String ip, long millis) {
     }
 
-    /**
-     * Tests the proxy with the chosen type and, when that fails, with the other types. Completes
-     * exceptionally when the proxy works with none of them.
-     */
+    /** Detects the type of the proxy and tests it. Completes exceptionally when the proxy does not work. */
     public static CompletableFuture<Result> test(ProxyConfig config) {
         return test(config, HOST, 443, true);
     }
 
     static CompletableFuture<Result> test(ProxyConfig config, String host, int port, boolean tls) {
-        return attempt(config, host, port, tls).exceptionallyCompose(error -> {
-            ProxyFailure failure = ProxyFailure.of(error);
-            if (failure == ProxyFailure.UNREACHABLE || failure == ProxyFailure.BAD_LOGIN) {
-                return CompletableFuture.failedFuture(error);
-            }
-            ProxyType second = config.type().next();
-            CompletableFuture<Result> a = attempt(config.withType(second), host, port, tls);
-            CompletableFuture<Result> b = attempt(config.withType(second.next()), host, port, tls);
-            return firstSuccess(a, b).exceptionallyCompose(ignored -> {
-                // "Wrong password" from the type the proxy really speaks says more than the first error.
-                boolean badLogin = isBadLogin(a) || isBadLogin(b);
-                return CompletableFuture.failedFuture(!badLogin ? error : isBadLogin(a) ? a.exceptionNow() : b.exceptionNow());
-            });
-        });
-    }
-
-    private static boolean isBadLogin(CompletableFuture<Result> failed) {
-        return ProxyFailure.of(failed.exceptionNow()) == ProxyFailure.BAD_LOGIN;
-    }
-
-    /** Fails only after both have failed. */
-    private static CompletableFuture<Result> firstSuccess(CompletableFuture<Result> a, CompletableFuture<Result> b) {
-        CompletableFuture<Result> first = new CompletableFuture<>();
-        a.thenAccept(first::complete);
-        b.thenAccept(first::complete);
-        CompletableFuture.allOf(a, b).exceptionally(error -> {
-            if (a.isCompletedExceptionally() && b.isCompletedExceptionally()) {
-                first.completeExceptionally(error);
-            }
-            return null;
-        });
-        return first;
+        return ProxyProbe.detect(config).thenCompose(type -> attempt(config.withType(type), host, port, tls)
+                .exceptionallyCompose(error -> {
+                    ProxyFailure failure = ProxyFailure.of(error);
+                    if (type == ProxyType.SOCKS4 || failure != ProxyFailure.BROKEN && failure != ProxyFailure.TIMEOUT) {
+                        return CompletableFuture.failedFuture(error);
+                    }
+                    // SOCKS4 cannot be detected by a greeting.
+                    return attempt(config.withType(ProxyType.SOCKS4), host, port, tls)
+                            .exceptionallyCompose(ignored -> CompletableFuture.failedFuture(error));
+                }));
     }
 
     private static CompletableFuture<Result> attempt(ProxyConfig config, String host, int port, boolean tls) {

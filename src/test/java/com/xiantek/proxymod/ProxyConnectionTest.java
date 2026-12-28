@@ -20,11 +20,14 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
+import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
@@ -32,6 +35,7 @@ import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -75,6 +79,7 @@ class ProxyConnectionTest {
     @ParameterizedTest
     @EnumSource(ProxyType.class)
     void testerReportsTheVisibleIp(ProxyType type) throws Exception {
+        proxy.only = type;
         ProxyTester.Result result = test(config(type, "user", "secret"));
         assertEquals(IP, result.ip());
         assertEquals(type, result.type());
@@ -105,6 +110,58 @@ class ProxyConnectionTest {
     void testerExplainsUnreachableProxy() throws Exception {
         proxy.close();
         assertEquals(ProxyFailure.UNREACHABLE, testFailure(config(ProxyType.SOCKS5, "", "")));
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = ProxyType.class, names = {"SOCKS5", "HTTP"})
+    void probeDetectsTheTypeWithoutCredentials(ProxyType real) throws Exception {
+        proxy.only = real;
+        for (ProxyType chosen : ProxyType.values()) {
+            assertEquals(real, ProxyProbe.detect(config(chosen, "user", "secret")).get(5, TimeUnit.SECONDS));
+        }
+        assertTrue(proxy.targets.isEmpty());
+        assertNull(proxy.lastUsername);
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = ProxyType.class, names = {"SOCKS5", "HTTP"})
+    void probeDoesNotWaitForSilentProxies(ProxyType real) throws Exception {
+        proxy.only = real;
+        proxy.silent = true;
+        for (ProxyType chosen : ProxyType.values()) {
+            assertEquals(real, ProxyProbe.detect(config(chosen, "", "")).get(1500, TimeUnit.MILLISECONDS));
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(ProxyType.class)
+    void probeKeepsTheChosenTypeWhenBothOrNoneAnswer(ProxyType chosen) throws Exception {
+        if (chosen != ProxyType.SOCKS4) {
+            assertEquals(chosen, ProxyProbe.detect(config(chosen, "", "")).get(5, TimeUnit.SECONDS));
+        }
+        proxy.only = ProxyType.SOCKS4;
+        assertEquals(chosen, ProxyProbe.detect(config(chosen, "", "")).get(5, TimeUnit.SECONDS));
+    }
+
+    @Test
+    void damagedSettingsBlockInsteadOfConnectingDirectly(@TempDir Path dir) throws Exception {
+        Path file = dir.resolve("proxymod.json");
+        for (String content : List.of("", "{\"enabled\": tr", "not json")) {
+            Files.writeString(file, content);
+            assertThrows(IOException.class, () -> ProxyConfigFile.load(file), content);
+        }
+        assertFalse(connect(ProxyConfig.BROKEN, new InetSocketAddress("203.0.113.5", 25565)));
+        assertFalse(connect(new ProxyConfig(true, ProxyType.SOCKS5, "1.2.3.4", 99999, "", ""),
+                new InetSocketAddress("203.0.113.5", 25565)));
+    }
+
+    @Test
+    void downloadsDoNotSendTheComputerUserToTheProxy() throws Exception {
+        ProxyConfig config = config(ProxyType.SOCKS5, "", "");
+        JavaProxy.installAuthenticator(() -> config);
+        assertThrows(IOException.class, () -> URI.create("http://203.0.113.5/").toURL()
+                .openConnection(JavaProxy.of(config)).getInputStream());
+        assertEquals("", proxy.lastUsername);
     }
 
     @Test
@@ -144,7 +201,7 @@ class ProxyConnectionTest {
         String url = type == ProxyType.HTTP ? "https://203.0.113.5/" : "http://203.0.113.5/";
         try (var in = URI.create(url).toURL().openConnection(JavaProxy.of(config)).getInputStream()) {
             in.readAllBytes();
-        } catch (java.io.IOException e) {
+        } catch (IOException e) {
             // The backend does not speak TLS; what matters is that the proxy accepted the tunnel.
             assertEquals(ProxyType.HTTP, type, e::toString);
         }
@@ -160,6 +217,12 @@ class ProxyConnectionTest {
         ProxyConfigFile.save(file, config);
         assertEquals(config, ProxyConfigFile.load(file));
         assertFalse(config.toString().contains("secret"));
+        try (var files = Files.list(file.getParent())) {
+            assertEquals(List.of(file), files.toList());
+        }
+        if (Files.getFileStore(file).supportsFileAttributeView("posix")) {
+            assertEquals("rw-------", PosixFilePermissions.toString(Files.getPosixFilePermissions(file)));
+        }
     }
 
     /** Opens a connection the way the game does and reports whether the server answered. */

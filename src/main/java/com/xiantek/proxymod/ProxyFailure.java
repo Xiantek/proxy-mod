@@ -8,6 +8,8 @@ import java.util.concurrent.TimeoutException;
 
 /** Why a connection through the proxy failed, in words a player can act on. */
 public enum ProxyFailure {
+    NOT_CONFIGURED("The proxy settings are damaged, enter the proxy again",
+            "Ustawienia proxy są uszkodzone, wpisz proxy jeszcze raz"),
     UNREACHABLE("Cannot reach the proxy, check its address and port",
             "Nie można połączyć się z proxy, sprawdź adres i port"),
     BAD_LOGIN("The proxy rejected the username or password",

@@ -18,9 +18,11 @@ public final class ProxyMod implements ClientModInitializer {
         try {
             config = ProxyConfigFile.load(configFile());
         } catch (IOException e) {
-            LOGGER.error("Could not read the proxy config, the proxy is OFF", e);
+            config = ProxyConfig.BROKEN;
+            LOGGER.error("Could not read the proxy config, servers are blocked until it is set again", e);
         }
         JavaProxy.installAuthenticator(ProxyMod::config);
+        ProxyHost.prepare(config);
         LOGGER.info("Loaded {}", config);
     }
 
@@ -31,6 +33,7 @@ public final class ProxyMod implements ClientModInitializer {
     /** Applies the settings to every connection opened from now on and stores them on disk. */
     public static void setConfig(ProxyConfig newConfig) {
         config = newConfig;
+        ProxyHost.prepare(newConfig);
         try {
             ProxyConfigFile.save(configFile(), newConfig);
         } catch (IOException e) {

@@ -24,6 +24,9 @@ final class MiniProxy implements AutoCloseable {
     private final String password;
     /** When set, only this protocol is understood and everything else is hung up on. */
     volatile ProxyType only;
+    /** Ignore other protocols instead of hanging up. */
+    volatile boolean silent;
+    volatile String lastUsername;
 
     MiniProxy(int port, int backendPort, String username, String password) throws IOException {
         this.server = new ServerSocket(port, 50, InetAddress.getLoopbackAddress());
@@ -72,6 +75,9 @@ final class MiniProxy implements AutoCloseable {
             int first = in.readUnsignedByte();
             ProxyType spoken = first == 5 ? ProxyType.SOCKS5 : first == 4 ? ProxyType.SOCKS4 : ProxyType.HTTP;
             if (only != null && only != spoken) {
+                if (silent) {
+                    in.readAllBytes();
+                }
                 return;
             }
             boolean accepted = switch (first) {
@@ -109,6 +115,7 @@ final class MiniProxy implements AutoCloseable {
             out.write(new byte[]{5, 2});
             in.readUnsignedByte();
             String user = string(in, in.readUnsignedByte());
+            lastUsername = user;
             String pass = string(in, in.readUnsignedByte());
             boolean ok = username.equals(user) && password.equals(pass);
             out.write(new byte[]{1, (byte) (ok ? 0 : 1)});
@@ -146,6 +153,10 @@ final class MiniProxy implements AutoCloseable {
         StringBuilder head = new StringBuilder().append(first);
         while (head.indexOf("\r\n\r\n") < 0) {
             head.append((char) in.readUnsignedByte());
+        }
+        if (!head.toString().startsWith("CONNECT ")) {
+            out.write("HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+            return false;
         }
         String expected = "Basic " + Base64.getEncoder().encodeToString((username + ":" + password).getBytes(StandardCharsets.UTF_8));
         boolean ok = username == null || head.toString().contains(expected);

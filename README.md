@@ -5,17 +5,17 @@
 ## Instalacja
 
 1. Zainstaluj [Fabric Loader](https://fabricmc.net/use/installer/) dla Minecrafta 1.21.11.
-2. Wrzuć `proxy-mod-1.1.0+1.21.11.jar` do folderu `.minecraft/mods`. Fabric API nie jest potrzebne.
+2. Wrzuć `proxy-mod-1.2.0+1.21.11.jar` do folderu `.minecraft/mods`. Fabric API nie jest potrzebne.
 
 ## Użycie
 
 1. Wejdź w **Tryb wieloosobowy** i kliknij **Proxy** w lewym górnym rogu.
-2. Wpisz proxy i kliknij **Gotowe**. Obsługiwane formaty:
+2. Wpisz proxy i kliknij **Gotowe**. Mod sprawdzi, czy proxy odpowiada, i sam ustawi jego typ. Obsługiwane formaty:
    - `host:port`
    - `host:port:login:hasło`
    - `socks5://login:hasło@host:port` (także `socks4://` i `http://`)
 3. **Testuj proxy** łączy się przez proxy z `checkip.amazonaws.com` i pokazuje IP, które widać z zewnątrz,
-   oraz czas połączenia. Jeśli wybrany typ nie działa, sprawdza pozostałe i ustawia właściwy.
+   oraz czas połączenia.
 
 Zmiana działa od następnego połączenia z serwerem.
 
@@ -26,8 +26,13 @@ Zmiana działa od następnego połączenia z serwerem.
 - Przez proxy idzie gra, lista serwerów i pobieranie paczek zasobów z serwera. Logowanie do Mojanga, skiny,
   Realms i zapytania DNS idą zwykłym łączem.
 - Serwery z `prevent-proxy-connections=true` mogą odrzucić takie połączenie.
+- Gdy plik ustawień jest uszkodzony, przycisk pokazuje **Proxy: BŁĄD**, a gra nie łączy się z serwerami, dopóki nie
+  wpiszesz proxy jeszcze raz.
+- Mody, które same łączą się z serwerem (np. Simple Voice Chat), omijają proxy i pokazują serwerowi Twoje IP.
+- Na serwerach non-premium (`online-mode=false`) ruch gry nie jest szyfrowany, więc właściciel proxy może zobaczyć
+  czat i hasło z `/login`. Używaj proxy, któremu ufasz.
 - Serwery w sieci lokalnej są łączone bezpośrednio.
-- Hasło jest zapisane zwykłym tekstem w `config/proxymod.json`.
+- Hasło jest zapisane zwykłym tekstem w `config/proxymod.json`. Nie udostępniaj tego pliku.
 
 ## Budowanie
 

@@ -3,16 +3,20 @@ package com.xiantek.proxymod;
 /** Immutable proxy settings. Empty username/password mean "no authentication". */
 public record ProxyConfig(boolean enabled, ProxyType type, String host, int port, String username, String password) {
     public static final ProxyConfig EMPTY = new ProxyConfig(false, ProxyType.SOCKS5, "", 0, "", "");
+    /** Used when the stored settings are unreadable: enabled but unusable, which blocks connections. */
+    static final ProxyConfig BROKEN = new ProxyConfig(true, ProxyType.SOCKS5, "", 0, "", "");
 
     public ProxyConfig {
         type = type == null ? ProxyType.SOCKS5 : type;
         host = host == null ? "" : host;
+        port = port < 0 || port > 65535 ? 0 : port;
         username = username == null ? "" : username;
         password = password == null ? "" : password;
     }
 
-    public boolean isActive() {
-        return enabled && !host.isEmpty() && port > 0 && port <= 65535;
+    /** When the proxy is enabled but not usable, connections must be refused instead of made directly. */
+    public boolean isUsable() {
+        return !host.isEmpty() && port > 0;
     }
 
     public boolean hasCredentials() {

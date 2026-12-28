@@ -16,6 +16,6 @@ abstract class HttpUtilMixin {
     @ModifyVariable(method = "downloadFile", at = @At("HEAD"), argsOnly = true)
     private static Proxy proxymod$downloadThroughProxy(Proxy original) {
         ProxyConfig config = ProxyMod.config();
-        return config.isActive() ? JavaProxy.of(config) : original;
+        return config.enabled() ? JavaProxy.of(config) : original;
     }
 }

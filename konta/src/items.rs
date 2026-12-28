@@ -1,6 +1,6 @@
 use crate::data::{GAME, Item};
 use crate::proto::Val;
-use crate::text::{normalize, of};
+use crate::text::{clean, normalize, of};
 
 pub fn component<'a>(item: &'a Val, kind: &str) -> Option<&'a Val> {
     item.get("components").list().iter().find(|c| c.get("type").str() == kind).map(|c| c.get("data"))
@@ -18,9 +18,14 @@ pub fn name(item: &Val) -> &'static str {
     info(item).map_or("", |i| &i.name)
 }
 
-pub fn label(item: &Val) -> String {
+/// Nazwa tak, jak widzi ja gracz, bez kolorow.
+pub fn title(item: &Val) -> String {
     let custom = component(item, "custom_name").or_else(|| component(item, "item_name")).map(of);
-    normalize(&custom.unwrap_or_else(|| info(item).map_or("", |i| &i.label).to_owned()))
+    clean(&custom.unwrap_or_else(|| info(item).map_or("", |i| &i.label).to_owned()))
+}
+
+pub fn label(item: &Val) -> String {
+    normalize(&title(item))
 }
 
 /// Opis pod nazwa przedmiotu.

@@ -8,6 +8,13 @@ const V = '1.21.11'
 const mc = require('minecraft-data')(V)
 const Block = require('prismarine-block')(require('prismarine-registry')(V))
 
+// Poprawki do opisu z minecraft-data, sprawdzone na serwerze 1.21.11: ul ma typ istoty przed danymi,
+// a warunek na dane bloku jest zwyklym polem opcjonalnym.
+const types = JSON.parse(JSON.stringify(mc.protocol.types))
+const components = types.SlotComponent[1].find(f => f.name === 'data').type[1].fields
+components.bees[1][0].type[1].type[1].unshift({ name: 'type', type: 'varint' })
+types.ItemBlockPredicate[1].find(f => f.name === 'nbt').type = ['option', 'anonymousNbt']
+
 const WATERLIKE = new Set(['seagrass', 'tall_seagrass', 'kelp', 'kelp_plant', 'bubble_column'])
 const shapes = []
 const shapeIds = new Map()
@@ -36,7 +43,7 @@ for (const s of ['handshaking', 'status', 'login', 'configuration', 'play']) sta
 const out = {
   version: V,
   protocol: mc.version.version,
-  types: mc.protocol.types,
+  types,
   states,
   blocks: { names, defaults: mc.blocksArray.map(b => b.defaultState), block, shape, water, solid, shapes, down },
   items: mc.itemsArray.map(i => [i.id, i.name, i.displayName, i.maxDurability || 0]),

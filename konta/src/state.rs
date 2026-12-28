@@ -6,7 +6,7 @@ use std::sync::Arc;
 use serde_json::Value;
 
 use crate::nbt;
-use crate::proto::{Dir, Phase, Raw, Reader, Res, Val, decode, encode};
+use crate::proto::{Dir, Phase, Raw, Reader, Res, Val, decode, encode, some_items};
 use crate::world::{Vec3, World};
 
 /// Zbior pakietow, z ktorych kazdy nadpisuje jakies klucze. Zbedne znikaja, wiec nie rosnie bez konca.
@@ -353,14 +353,16 @@ impl State {
                 }
                 bag.raws = Latest::default();
                 bag.raws.add(raw, vec![ALL]);
-                let p = read(raw)?;
+                let p = read(raw);
+                // Jeden dziwny przedmiot nie moze schowac calego menu.
+                let items = p.as_ref().map_or_else(|_| some_items(raw), |p| Ok(p.get("items").list().to_vec()))?;
                 if let Some(bag) = self.bag(id) {
-                    bag.slots = p.get("items").list().to_vec();
+                    bag.slots = items;
                 }
                 if let Some(w) = self.window.as_mut().filter(|w| w.id == id) {
                     w.filled = true;
                 }
-                self.cursor = p.get("carriedItem").clone();
+                self.cursor = p?.get("carriedItem").clone();
                 return Ok(Val::Null);
             }
             "login" | "respawn" | "update_view_distance" | "update_health" | "abilities" | "held_item_slot" | "game_state_change"

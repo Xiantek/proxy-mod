@@ -1,4 +1,5 @@
 //! Zapisane konta i ustawienia.
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -152,6 +153,9 @@ pub struct SavedGame {
     pub version: String,
 }
 
+/// Oddziela kolejne menu w nazwie trybu, np. "EARTH SMP → Kanal 1".
+pub const STEP: &str = " → ";
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Data {
@@ -160,13 +164,15 @@ pub struct Data {
     /// Pamiec dla okna Minecrafta w MB.
     pub ram: u32,
     pub updates: bool,
+    /// Co dalo sie wybrac w lobby danego serwera.
+    pub menus: BTreeMap<String, Vec<String>>,
     /// Plik programu, do ktorego prowadzi skrot na pulpicie. Pusty: skrotu jeszcze nie bylo.
     pub shortcut: String,
 }
 
 impl Default for Data {
     fn default() -> Self {
-        Data { accounts: Vec::new(), game: None, ram: 2048, updates: true, shortcut: String::new() }
+        Data { accounts: Vec::new(), game: None, ram: 2048, updates: true, menus: BTreeMap::new(), shortcut: String::new() }
     }
 }
 
@@ -270,6 +276,23 @@ impl Store {
 
     pub fn update(&self, id: &str, f: impl FnOnce(&mut AccountCfg)) {
         self.change(|d| d.accounts.iter_mut().find(|a| a.id == id).map(f));
+    }
+
+    /// Tryby widziane w lobby serwera. Wspolne dla wszystkich kont, ktore na nim graja.
+    pub fn menu(&self, server: &str) -> Vec<String> {
+        self.data.lock().unwrap().menus.get(&server.trim().to_lowercase()).cloned().unwrap_or_default()
+    }
+
+    /// Dopisuje menu, a dawne wpisy z tego samego menu zastepuje.
+    pub fn learn(&self, server: &str, before: &str, names: &[String]) {
+        let old = self.menu(server);
+        let deep = |m: &str| m.rsplit_once(STEP).map_or("", |(b, _)| b).to_owned();
+        let new: Vec<String> = names.iter().map(|n| if before.is_empty() { n.clone() } else { format!("{before}{STEP}{n}") }).collect();
+        let mut all: Vec<String> = old.iter().filter(|m| deep(m) != before).cloned().chain(new).take(80).collect();
+        all.sort_by_key(|m| m.contains(STEP));
+        if all != old {
+            self.change(|d| d.menus.insert(server.trim().to_lowercase(), all));
+        }
     }
 
     /// Sprawdza dane z formularza i zapisuje konto. Puste id znaczy nowe konto.

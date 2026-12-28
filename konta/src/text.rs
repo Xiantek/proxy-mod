@@ -92,6 +92,20 @@ pub fn clean(s: &str) -> String {
     out
 }
 
+/// Slowa pisane ozdobnymi literami zamienia na zwykle, bo czcionka programu ich nie ma.
+pub fn readable(s: &str) -> String {
+    let word = |w: &str| {
+        let plain = normalize(w);
+        let fancy = w.chars().any(|c| c.is_alphanumeric() && c as u32 >= 0x180);
+        if fancy && !plain.is_empty() && plain.is_ascii() { plain.to_uppercase() } else { w.to_owned() }
+    };
+    s.split_whitespace().map(word).collect::<Vec<_>>().join(" ")
+}
+
+fn letter(c: char, first: char) -> char {
+    (b'a' + (c as u32 - first as u32) as u8) as char
+}
+
 /// Ozdobne litery, ktorych serwery uzywaja w napisach. Tabela z Apple Bot (MIT).
 fn lookalike(c: char) -> char {
     match c {
@@ -120,7 +134,32 @@ fn lookalike(c: char) -> char {
         'ᴠ' => 'v',
         'ᴡ' => 'w',
         'ᴢ' => 'z',
-        'ꜰ' => 'f',
+        'ꜰ' | 'ғ' => 'f',
+        'Α' | 'α' | 'ɑ' => 'a',
+        'Β' | 'В' | 'в' => 'b',
+        'ϲ' => 'c',
+        'ԁ' => 'd',
+        'Ε' | 'ε' => 'e',
+        'ɡ' => 'g',
+        'Η' | 'һ' => 'h',
+        'Ι' | 'ι' | 'ı' | 'Ɪ' => 'i',
+        'Ј' | 'ј' => 'j',
+        'Κ' | 'κ' => 'k',
+        'Μ' => 'm',
+        'Ν' => 'n',
+        'Ο' | 'ο' => 'o',
+        'Ρ' | 'ρ' => 'p',
+        'ԛ' => 'q',
+        'ᴦ' => 'r',
+        'Τ' | 'τ' => 't',
+        'ԝ' => 'w',
+        'Χ' | 'χ' => 'x',
+        'Υ' => 'y',
+        'Ζ' => 'z',
+        // Biale litery w kolku, w kwadracie i litery flag.
+        '🅐'..='🅩' => letter(c, '🅐'),
+        '🅰'..='🆉' => letter(c, '🅰'),
+        '🇦'..='🇿' => letter(c, '🇦'),
         c => c,
     }
 }

@@ -6,8 +6,10 @@ use serde_json::{Map, Value};
 use crate::engine::{Core, Kind};
 use crate::items;
 use crate::nbt;
+use crate::state::Bag;
+use crate::store::STEP;
 use crate::proto::{Dir, Phase, Val, id_of, put_string, put_varint};
-use crate::text::{has, normalize, plain};
+use crate::text::{has, normalize, plain, readable};
 
 const LOGIN_WORDS: [&str; 8] = ["logow", "zaloguj", "login", "log in", "hasl", "password", "autoryz", "auth"];
 const SELECTOR: [&str; 14] = [
@@ -31,11 +33,24 @@ pub struct LobbyData {
     opens: u32,
     picks: u32,
     missed: u32,
+    /// Okno, w ktorym ostatnio klikniety zostal tryb, i ktory to byl krok.
+    clicked: Option<(i64, usize)>,
+    /// Kroki przed menu, w ktorym zabraklo trybu. Puste przy pierwszym menu.
+    before: String,
+    /// Ostatni opis menu w dzienniku. Ten sam nie wraca przy kazdej probie.
+    said: String,
+    /// Menu obejrzane tylko po to, zeby pokazac tryby w ustawieniach.
+    learned: bool,
 }
 
 impl LobbyData {
     pub fn reset(&mut self) {
         *self = LobbyData::default();
+    }
+
+    /// Nowy tryb probujemy od razu, bez pamietania niepowodzen starego.
+    pub fn new_mode(&mut self) {
+        *self = LobbyData { clock: self.clock, login_at: self.login_at, logins: self.logins, ..Default::default() };
     }
 }
 
@@ -75,56 +90,120 @@ impl Core {
 
     /// Probuje do skutku: konto ma trafic na swoj tryb takze wtedy, gdy ten akurat sie restartuje.
     fn choose_mode(&mut self) -> bool {
-        let wanted = normalize(&self.cfg.mode);
         // Przed zalogowaniem serwer i tak nie przyjmie klikniec.
-        if wanted.is_empty() || self.has_farm_items() || self.asked.is_some() {
+        if self.has_farm_items() || self.asked.is_some() {
             return false;
         }
-        let found = self.state.window.as_ref().filter(|w| w.filled).and_then(|w| {
-            let menu = w.bag.slots.len().saturating_sub(36);
-            // Przy remisie wygrywa pierwszy przedmiot.
-            (0..menu).rev().filter_map(|i| Some((fits(w.bag.get(i)?, &wanted)?, i))).max_by_key(|(score, _)| *score).map(|(_, i)| i)
+        let steps: Vec<String> = self.cfg.mode.split(STEP.trim()).map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()).collect();
+        if steps.is_empty() {
+            return self.learn_menu();
+        }
+        // Najpierw najdalszy krok: drugie menu moze powtarzac nazwe z pierwszego.
+        let window = self.state.window.as_ref().filter(|w| w.filled);
+        let found = window.and_then(|w| {
+            // Sam numer pola nic nie mowi o tym, ktore to menu, wiec liczy sie tylko we wlasciwym.
+            let here = self.lobby.clicked.map_or(0, |(id, n)| if id == w.id { n } else { n + 1 });
+            let fit = |(n, s): (usize, &String)| (place(s).is_none() || n == here).then(|| find(&w.bag, s)).flatten().map(|slot| (n, slot));
+            steps.iter().enumerate().rev().find_map(fit)
         });
+        let id = self.state.window.as_ref().map(|w| w.id);
         let selector = self.selector();
         // Niektore serwery same otwieraja menu, bez przedmiotu w pasku.
-        if selector.is_none() && found.is_none() {
+        if selector.is_none() && found.is_none() && self.lobby.clicked.is_none() {
             return false;
         }
         self.lobby.note = format!("Lobby: wybiera tryb {}", self.cfg.mode);
         let clock = self.lobby.clock;
+        // Klikniecie otworzylo nastepne menu.
+        let deeper = self.lobby.clicked.filter(|(w, _)| id.is_some_and(|i| i != *w)).map(|(_, n)| n);
+        if deeper.is_some_and(|n| found.is_none_or(|(f, _)| f > n)) && self.lobby.waits.is_none() {
+            self.lobby.next = clock.min(self.lobby.next) + if found.is_some() { 5 } else { 0 };
+            self.lobby.waits = Some(clock);
+        }
         if clock < self.lobby.next {
             return true;
         }
-        if let Some(slot) = found {
+        if let Some((step, slot)) = found {
+            self.see_menu(&steps[..step].join(STEP));
             self.click(slot, 0, 0);
-            if self.lobby.picks % 10 == 0 {
-                self.log(Kind::Info, format!("Lobby: wybieram {}", self.cfg.mode));
+            if self.lobby.picks % 10 == 0 || step > 0 {
+                self.log(Kind::Info, format!("Lobby: wybieram {}", steps[step]));
             }
             self.lobby.picks += 1;
-            (self.lobby.waits, self.lobby.missed) = (None, 0);
+            self.lobby.clicked = id.map(|i| (i, step));
+            self.lobby.waits = None;
+            // Ponowne klikniecie pierwszego kroku nie znaczy, ze dalszy juz sie znalazl.
+            if self.lobby.before.is_empty() || step >= self.lobby.before.split(STEP).count() {
+                self.lobby.missed = 0;
+            }
             self.lobby.next = clock + if self.lobby.picks < 6 { 60 } else { 200 };
         } else if self.state.window.is_some() {
             if clock < *self.lobby.waits.get_or_insert(clock) + 40 {
                 return true;
             }
-            if self.lobby.missed == 0 {
-                self.log(Kind::Info, format!("Lobby: w menu nie ma trybu „{}”", self.cfg.mode));
+            self.lobby.before = deeper.map_or(String::new(), |n| steps[..=n].join(STEP));
+            let names = self.see_menu(&self.lobby.before.clone());
+            let text = match (names.is_empty(), self.lobby.before.is_empty()) {
+                (true, _) => "Lobby: menu jest puste albo się nie wczytało".into(),
+                (_, true) => format!("Lobby: w menu nie ma trybu „{}”. Jest w nim: {}", self.cfg.mode, names.join(", ")),
+                _ => format!("Lobby: po wybraniu „{}” serwer otworzył drugie menu. Jest w nim: {}", self.lobby.before, names.join(", ")),
+            };
+            if self.lobby.said != text {
+                self.log(Kind::Info, text.clone());
+                self.lobby.said = text;
             }
             self.lobby.missed += 1;
-            self.lobby.waits = None;
+            (self.lobby.waits, self.lobby.clicked) = (None, None);
             self.close_window();
             self.lobby.next = clock + if self.lobby.missed < 6 { 20 } else { 200 };
         } else if let Some(selector) = selector {
-            self.lobby.opens += 1;
-            if self.lobby.opens % 3 == 0 {
-                // Serwer mogl przegapic zmiane slotu.
-                self.select((selector + 1) % 9);
+            self.lobby.clicked = None;
+            self.open_menu(selector);
+        } else {
+            self.lobby.clicked = None;
+        }
+        true
+    }
+
+    fn open_menu(&mut self, selector: usize) {
+        self.lobby.opens += 1;
+        if self.lobby.opens % 3 == 0 {
+            // Serwer mogl przegapic zmiane slotu.
+            self.select((selector + 1) % 9);
+        }
+        self.select(selector);
+        self.use_item();
+        self.swing();
+        self.lobby.waits = None;
+        self.lobby.next = self.lobby.clock + 30;
+    }
+
+    /// Zapamietuje, co jest w otwartym menu, zeby mozna bylo to wybrac w ustawieniach.
+    fn see_menu(&self, before: &str) -> Vec<String> {
+        let names = self.state.window.as_ref().filter(|w| w.filled).map_or(Vec::new(), |w| choices(&w.bag));
+        if !names.is_empty() {
+            self.store.learn(&self.cfg.server, before, &names);
+        }
+        names
+    }
+
+    /// Konto bez wpisanego trybu raz zaglada do menu i je zamyka.
+    fn learn_menu(&mut self) -> bool {
+        let clock = self.lobby.clock;
+        let Some(selector) = self.selector().filter(|_| !self.lobby.learned) else { return false };
+        if clock < self.lobby.next.max(40) {
+            return true;
+        }
+        if self.state.window.is_some() {
+            if clock >= *self.lobby.waits.get_or_insert(clock) + 40 {
+                self.see_menu("");
+                self.close_window();
+                self.lobby.learned = true;
             }
-            self.select(selector);
-            self.use_item();
-            self.swing();
-            self.lobby.waits = None;
-            self.lobby.next = clock + 30;
+        } else if self.lobby.opens < 3 {
+            self.open_menu(selector);
+        } else {
+            self.lobby.learned = true;
         }
         true
     }
@@ -150,19 +229,26 @@ impl Core {
     }
 
     /// Czego brakuje, zeby konto weszlo dalej.
-    pub fn entry_problem(&self) -> Option<&'static str> {
+    pub fn entry_problem(&self) -> Option<String> {
         if self.asked.is_none() {
             let lobby = self.local.is_none() && !self.has_farm_items() && self.selector().is_some();
-            return if lobby && self.cfg.farm.on && self.cfg.mode.is_empty() {
-                Some("Konto stoi w lobby. Wpisz tryb do wybrania w Ustawieniach konta")
+            let text = if !lobby {
+                return None;
+            } else if self.cfg.mode.is_empty() {
+                return self.cfg.farm.on.then(|| "Konto stoi w lobby. Wybierz tryb w Ustawieniach konta".into());
+            } else if self.lobby.missed == 0 {
+                return None;
+            } else if self.lobby.before.is_empty() {
+                format!("W menu lobby nie ma „{}”. Kliknij właściwy tryb na liście w Ustawieniach konta", self.cfg.mode)
             } else {
-                (lobby && self.lobby.missed >= 3).then_some("W menu lobby nie ma takiego trybu. Popraw jego nazwę w Ustawieniach konta")
+                format!("Po wybraniu „{}” serwer otwiera drugie menu. Kliknij dalszy krok na liście w Ustawieniach konta", self.lobby.before)
             };
+            return Some(text);
         }
         if self.password().is_empty() {
-            Some("Serwer prosi o hasło. Wpisz je w Ustawieniach konta")
+            Some("Serwer prosi o hasło. Wpisz je w Ustawieniach konta".into())
         } else {
-            (self.lobby.logins >= 2).then_some("Serwer nie przyjął hasła. Popraw je w Ustawieniach konta")
+            (self.lobby.logins >= 2).then(|| "Serwer nie przyjął hasła. Popraw je w Ustawieniach konta".into())
         }
     }
 
@@ -188,19 +274,85 @@ impl Core {
     }
 }
 
+/// Same litery i cyfry.
+fn tight(s: &str) -> String {
+    s.chars().filter(char::is_ascii_alphanumeric).collect()
+}
+
+/// Numer pola z nazwy na liscie, np. "pole 15" albo "EARTH (pole 15)".
+fn place(step: &str) -> Option<(&str, usize)> {
+    let (name, n) = step.rsplit_once("pole ")?;
+    Some((name.trim_end_matches('(').trim(), n.trim_end_matches(')').parse::<usize>().ok()?.checked_sub(1)?))
+}
+
+/// Pole z trybem. Przy remisie wygrywa pierwsze.
+fn find(bag: &Bag, step: &str) -> Option<usize> {
+    let menu = bag.slots.len().saturating_sub(36);
+    if let Some((name, i)) = place(step) {
+        let right = |item: &Val| name.is_empty() || fits(item, &normalize(name)).is_some();
+        return (i < menu && bag.get(i).is_some_and(right)).then_some(i);
+    }
+    let wanted = normalize(step);
+    (0..menu).rev().filter_map(|i| Some((fits(bag.get(i)?, &wanted)?, i))).max_by_key(|(score, _)| *score).map(|(_, i)| i)
+}
+
+/// Pozycje menu do pokazania w ustawieniach. Szyby i inne ozdoby bez nazwy pomijamy.
+fn choices(bag: &Bag) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for i in 0..bag.slots.len().saturating_sub(36) {
+        let Some(item) = bag.get(i) else { continue };
+        let title = items::title(item);
+        let title = title.trim_matches(|c: char| !c.is_alphanumeric() && !"()[]#!?".contains(c));
+        let title = readable(title).replace('→', "-").chars().take(50).collect::<String>();
+        let name = if !tight(&normalize(&title)).is_empty() {
+            if out.contains(&title) { format!("{title} (pole {})", i + 1) } else { title }
+        } else if items::name(item).contains("glass_pane") && items::lore(item).is_empty() {
+            continue;
+        } else {
+            // Nazwa jest obrazkiem z paczki zasobow.
+            format!("pole {}", i + 1)
+        };
+        out.push(name);
+    }
+    out
+}
+
+/// Najwyzej tyle liter roznicy, ile wyglada na literowke. Cyfry musza sie zgadzac: BoxPvP 1 to nie BoxPvP 2.
+fn typo(a: &str, b: &str) -> bool {
+    let digits = |s: &str| s.chars().filter(char::is_ascii_digit).collect::<String>();
+    let (a, b, same) = (a.as_bytes(), b.as_bytes(), digits(a) == digits(b));
+    if !same || a.len() < 5 || a.len().abs_diff(b.len()) > 2 {
+        return false;
+    }
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, x) in a.iter().enumerate() {
+        let mut corner = std::mem::replace(&mut row[0], i + 1);
+        for (j, y) in b.iter().enumerate() {
+            let change = corner + (x != y) as usize;
+            corner = row[j + 1];
+            row[j + 1] = change.min(row[j] + 1).min(corner + 1);
+        }
+    }
+    row[b.len()] <= if a.len() >= 8 { 2 } else { 1 }
+}
+
 /// Jak dobrze przedmiot z menu pasuje do szukanego trybu.
 fn fits(item: &Val, wanted: &str) -> Option<u8> {
-    let tight = |s: &str| s.chars().filter(char::is_ascii_alphanumeric).collect::<String>();
     let label = items::label(item);
     let (short, name) = (tight(wanted), tight(&label));
+    let words = |text: &str| wanted.split(' ').all(|w| text.contains(w));
     if !short.is_empty() && name == short || label == wanted {
-        Some(4)
+        Some(6)
     } else if label.contains(wanted) || !short.is_empty() && name.contains(&short) {
+        Some(5)
+    } else if words(&label) {
+        Some(4)
+    } else if typo(&short, &name) {
         Some(3)
-    } else if wanted.split(' ').all(|w| label.contains(w)) {
+    } else if words(&format!("{label} {}", items::lore(item))) {
         Some(2)
     } else {
-        items::lore(item).contains(wanted).then_some(1)
+        (name.len() >= 4 && short.contains(&name)).then_some(1)
     }
 }
 
@@ -328,7 +480,8 @@ mod tests {
         (0..60).for_each(|_| c.lobby_tick());
         assert!(log(&c).is_empty() && c.state.window.is_some());
         (0..40).for_each(|_| c.lobby_tick());
-        assert_eq!(log(&c), ["Lobby: w menu nie ma trybu „EARTH SMP”"]);
+        assert_eq!(log(&c), ["Lobby: w menu nie ma trybu „EARTH SMP”. Jest w nim: BOXPVP"]);
+        assert_eq!(c.store.menu(&c.cfg.server), ["BOXPVP"]);
         c.state.window = menu(2, item("grass_block", "§2ᴇᴀʀᴛʜsᴍᴘ"));
         (0..60).for_each(|_| c.lobby_tick());
         assert_eq!(log(&c)[1], "Lobby: wybieram EARTH SMP");
@@ -342,7 +495,56 @@ mod tests {
     #[test]
     fn najlepszy_tryb_z_podobnych() {
         let score = |label: &str| fits(&item("stone", label), "earth smp");
-        assert_eq!((score("§aEARTH SMP"), score("EARTH SMP 2"), score("SMP (Earth)"), score("BoxPvP")), (Some(4), Some(3), Some(2), None));
+        assert_eq!((score("§aEARTH SMP"), score("EARTH SMP 2"), score("SMP (Earth)"), score("BoxPvP")), (Some(6), Some(5), Some(4), None));
+    }
+
+    #[test]
+    fn literowki_i_ozdobne_litery() {
+        let score = |label: &str, wanted: &str| fits(&item("stone", label), &normalize(wanted));
+        assert_eq!(score("EARTH SMP", "earht smp"), Some(3));
+        assert_eq!(score("BoxPvP 2", "BoxPvP 1"), None);
+        assert_eq!(normalize("🅴🅰🆁🆃🅷 🇸🇲🇵"), "earth smp");
+        assert_eq!(score("ғᴀᴋᴄᴊᴇ", "Frakcje"), Some(3));
+        assert_eq!(score("EARTH", "Earth SMP"), Some(1));
+        assert_eq!(score("SkyBlock", "Earth SMP"), None);
+    }
+
+    #[test]
+    fn drugie_menu_i_nazwy_obrazki() {
+        let mut c = core(AccountCfg { password: "e".into(), mode: "EARTH SMP".into(), server: "Serwer.pl".into(), ..Default::default() });
+        c.state.inventory.slots[40] = item("compass", "§aWybór trybu");
+        let menu = |id: i64, list: &[(usize, &str)]| {
+            let mut w = Window::default();
+            (w.id, w.filled) = (id, true);
+            w.bag.slots = vec![Val::Null; 45];
+            w.bag.slots[40] = item("compass", "§aWybór trybu");
+            list.iter().for_each(|(i, n)| w.bag.slots[*i] = item("stone", n));
+            Some(w)
+        };
+        let first = [(1, "» BoxPvP «"), (2, "» EARTH SMP «"), (3, "\u{e001}")];
+        let second = [(1, "Kanał 1"), (2, "Kanał 1"), (3, "Kanał 2")];
+        (0..31).for_each(|_| c.lobby_tick());
+        c.state.window = menu(1, &first);
+        (0..31).for_each(|_| c.lobby_tick());
+        assert_eq!(log(&c), ["Lobby: wybieram EARTH SMP"]);
+        c.state.window = menu(2, &second);
+        (0..45).for_each(|_| c.lobby_tick());
+        assert!(log(&c)[1].starts_with("Lobby: po wybraniu „EARTH SMP” serwer otworzył drugie menu"));
+        assert!(c.entry_problem().unwrap().contains("drugie menu"));
+        let seen = ["BoxPvP", "EARTH SMP", "pole 4", "EARTH SMP → Kanał 1", "EARTH SMP → Kanał 1 (pole 3)", "EARTH SMP → Kanał 2"];
+        assert_eq!(c.store.menu("serwer.pl"), seen);
+        // Wybor z listy prowadzi przez oba menu.
+        c.cfg.mode = seen[4].into();
+        c.lobby.reset();
+        c.lobby_tick();
+        c.state.window = menu(3, &first);
+        (0..35).for_each(|_| c.lobby_tick());
+        assert_eq!(c.lobby.clicked, Some((3, 0)));
+        c.state.window = menu(4, &second);
+        (0..8).for_each(|_| c.lobby_tick());
+        assert_eq!(c.lobby.clicked, Some((4, 1)));
+        assert_eq!(find(&c.state.window.as_ref().unwrap().bag, "Kanał 1 (pole 3)"), Some(2));
+        assert_eq!(find(&menu(5, &first).unwrap().bag, "pole 4"), Some(3));
     }
 
     #[test]

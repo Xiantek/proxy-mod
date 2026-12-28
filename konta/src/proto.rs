@@ -212,6 +212,7 @@ struct Codec {
     names: Vec<Option<&'static str>>,
     packets: Vec<Option<usize>>,
     ids: HashMap<&'static str, usize>,
+    slot: Option<usize>,
 }
 
 struct Builder<'a> {
@@ -787,7 +788,8 @@ fn codec(phase: Phase, dir: Dir) -> &'static Codec {
                     b.types.push(t);
                     packets[id] = Some(b.types.len() - 1);
                 }
-                all.push(Codec { types: b.types, names, packets, ids });
+                let slot = b.known.get("Slot").copied();
+                all.push(Codec { types: b.types, names, packets, ids, slot });
             }
         }
         all
@@ -811,6 +813,26 @@ pub fn decode(phase: Phase, dir: Dir, raw: &[u8]) -> Res<Val> {
     let id = r.varint()? as usize;
     let t = c.packets.get(id).copied().flatten().ok_or("nieznany pakiet")?;
     c.read(&c.types[t], &mut r, &mut Vec::new())
+}
+
+/// Tyle przedmiotow z okna, ile da sie odczytac przed pierwszym niezrozumialym. Reszta pol jest pusta.
+pub fn some_items(raw: &[u8]) -> Res<Vec<Val>> {
+    let c = codec(Phase::Play, Dir::Client);
+    let slot = &c.types[c.slot.ok_or("brak opisu przedmiotu")?];
+    let mut r = Reader::new(raw);
+    // Numer pakietu, okna i stanu.
+    for _ in 0..3 {
+        r.varint()?;
+    }
+    let mut left = r.varint()?.clamp(0, 512);
+    let mut out = Vec::new();
+    while left > 0 {
+        let Ok(item) = c.read(slot, &mut r, &mut Vec::new()) else { break };
+        out.push(item);
+        left -= 1;
+    }
+    out.resize(out.len() + left as usize, Val::Null);
+    Ok(out)
 }
 
 pub fn encode(phase: Phase, dir: Dir, name: &str, params: &Val) -> Vec<u8> {

@@ -77,7 +77,7 @@ zamknięciu programu, w `%APPDATA%\Konta Minecraft\statystyki.json`.
   miejsca, a skrót sam się poprawi.
 - Gdy proxy nie działa, konto się nie łączy. Nigdy nie wchodzi wtedy ze zwykłym IP.
 - **Hasło na serwerze** (tylko non-premium): konto samo wpisuje je w okienku „Logowanie” albo komendą `/login`.
-- **Tryb do wybrania w lobby**: konto próbuje do skutku, także po wyrzuceniu do lobby.
+- **Tryb do wybrania w lobby**: konto próbuje do skutku, także po wyrzuceniu do lobby. Gdy było już w lobby, pod polem jest lista trybów z menu serwera i wystarczy kliknąć właściwy. Jeśli serwer po wyborze trybu otwiera drugie menu, wybierz pozycję ze strzałką, np. `EARTH SMP → Kanał 1`.
 - **Komenda powrotu na farmę** (np. `/home farma`): konto używa jej, gdy po wejściu albo śmierci stoi gdzie indziej.
 - W podglądzie konta widać liście na sekundę potwierdzone przez serwer i to, czy zgadzają się z ustawieniami.
 - Przy kilku kontach premium „Kopiuj kod i wybierz konto” otwiera prywatne okno przeglądarki. Zamknij je przed

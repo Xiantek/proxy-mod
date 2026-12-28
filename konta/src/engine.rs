@@ -476,7 +476,7 @@ impl Core {
             status: self.status,
             detail: match self.retry_at {
                 Some(t) => format!("{}. Ponowię za {} s", self.detail, t.saturating_duration_since(Instant::now()).as_secs() + 1),
-                None if self.detail.is_empty() && self.conn.is_some() => self.entry_problem().unwrap_or_default().into(),
+                None if self.detail.is_empty() && self.conn.is_some() => self.entry_problem().unwrap_or_default(),
                 None => self.detail.clone(),
             },
             open: self.local.is_some(),
@@ -574,6 +574,9 @@ impl Core {
                 }
                 if old.password != new.password {
                     self.lobby.logins = 0;
+                }
+                if old.mode != new.mode {
+                    self.lobby.new_mode();
                 }
                 if old.token != new.token || old.premium != new.premium {
                     self.premium = None;

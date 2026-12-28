@@ -209,3 +209,20 @@ fn opis_wydania_pasuje_do_pliku() {
     let latest: konta::update::Latest = serde_json::from_slice(&std::fs::read(dir.join("wersja.json")).unwrap()).unwrap();
     assert!(latest.matches(&std::fs::read(dir.join("Konta.exe")).unwrap()), "uruchom tools/wydanie.sh");
 }
+
+/// Ul i warunek na dane bloku mialy zly opis, przez co znikalo cale menu albo nazwa przedmiotu.
+#[test]
+fn dziwny_przedmiot_nie_chowa_menu() {
+    use konta::proto::{Dir, Phase, Val, decode, encode, some_items};
+    let nbt = || Val::Bin(vec![10, 0]);
+    let stone = |components: Vec<Val>| map! { "itemCount" => 1, "itemId" => 1, "addedComponentCount" => components.len() as i64, "removedComponentCount" => 0, "components" => components, "removeComponents" => Vec::<Val>::new() };
+    let bee = map! { "type" => 7, "nbtData" => nbt(), "ticksInHive" => 1, "minTicksInHive" => 2 };
+    let hive = map! { "type" => "bees", "data" => map! { "bees" => vec![bee] } };
+    let items = vec![stone(vec![hive]), stone(Vec::new()), stone(Vec::new())];
+    let raw = encode(Phase::Play, Dir::Client, "window_items", &map! { "windowId" => 1, "stateId" => 1, "items" => items, "carriedItem" => map! { "itemCount" => 0 } });
+    let all = decode(Phase::Play, Dir::Client, &raw).unwrap();
+    assert_eq!(all.get("items").list().len(), 3);
+    // Uciety pakiet udaje przedmiot, ktorego nie da sie odczytac.
+    let some = some_items(&raw[..raw.len() - 4]).unwrap();
+    assert_eq!((some.len(), some[1].get("itemId").int(), some[2].is_null()), (3, 1, true));
+}

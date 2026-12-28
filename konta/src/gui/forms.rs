@@ -107,7 +107,19 @@ impl App {
                     });
                 });
             }
-            field(ui, "Tryb do wybrania w lobby", "Nazwa z menu w lobby. Konto próbuje do skutku. Zostaw puste, jeśli serwer nie ma lobby.", |ui| drop(input(ui, &mut self.draft.mode, "np. EARTH SMP")));
+            let menu = self.m.store.menu(&self.draft.server);
+            let hint = if menu.is_empty() { "Nazwa z menu w lobby. Zostaw puste, jeśli serwer nie ma lobby. Gdy konto wejdzie do lobby, pokaże się tu lista trybów." } else { "Kliknij tryb na liście albo wpisz jego nazwę. Lista pochodzi z menu w lobby tego serwera." };
+            field(ui, "Tryb do wybrania w lobby", hint, |ui| {
+                input(ui, &mut self.draft.mode, "np. EARTH SMP");
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                    for m in &menu {
+                        if button(ui, m, if *m == self.draft.mode { Look::Soft } else { Look::Plain }).clicked() {
+                            self.draft.mode = m.clone();
+                        }
+                    }
+                });
+            });
             switch(ui, &mut self.draft.reconnect, "Wracaj na serwer po rozłączeniu");
             switch(ui, &mut self.draft.respawn, "Odradzaj się po śmierci");
         });

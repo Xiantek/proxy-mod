@@ -5,7 +5,7 @@
 ## Instalacja
 
 1. Zainstaluj [Fabric Loader](https://fabricmc.net/use/installer/) dla Minecrafta 1.21.11.
-2. Pobierz [`proxy-mod-1.3.0+1.21.11.jar`](download/proxy-mod-1.3.0%2B1.21.11.jar) i wrzuć go do folderu `.minecraft/mods`. Fabric API nie jest potrzebne.
+2. Pobierz [`proxy-mod-1.3.1+1.21.11.jar`](download/proxy-mod-1.3.1%2B1.21.11.jar) i wrzuć go do folderu `.minecraft/mods`. Fabric API nie jest potrzebne.
 
 ## Użycie
 

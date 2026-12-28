@@ -6,6 +6,7 @@
     "ConnectionMixin",
     "HttpUtilMixin",
     "JoinMultiplayerScreenMixin",
+    "MinecraftMixin",
     "ServerStatusPingerMixin"
   ],
   "injectors": {

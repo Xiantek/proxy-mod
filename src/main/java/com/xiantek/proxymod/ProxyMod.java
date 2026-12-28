@@ -21,6 +21,7 @@ public final class ProxyMod implements ClientModInitializer {
             config = ProxyConfig.BROKEN;
             LOGGER.error("Could not read the proxy config, servers are blocked until it is set again", e);
         }
+        LightMode.load();
         JavaProxy.installAuthenticator(ProxyMod::config);
         ProxyHost.prepare(config);
         LOGGER.info("Loaded {}", config);

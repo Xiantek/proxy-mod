@@ -19,6 +19,18 @@ public final class Texts {
         return of(failure.english, failure.polish);
     }
 
+    public static Component lightButton() {
+        return LightMode.isEnabled() ? of("Light mode: ON", "Tryb lekki: WŁ.").withStyle(ChatFormatting.GREEN)
+                : of("Light mode: OFF", "Tryb lekki: WYŁ.");
+    }
+
+    public static Component lightHint() {
+        return of("For playing in several windows at once. Lowers the graphics settings, and windows you are not using "
+                        + "stop drawing. The game in them keeps running. Turning it off restores your settings.",
+                "Gdy grasz w kilku oknach naraz. Obniża grafikę, a okna, których nie używasz, przestają rysować. "
+                        + "Gra w nich działa dalej. Po wyłączeniu wracają Twoje ustawienia.");
+    }
+
     public static Component menuButton() {
         ProxyConfig config = ProxyMod.config();
         if (!config.enabled()) {

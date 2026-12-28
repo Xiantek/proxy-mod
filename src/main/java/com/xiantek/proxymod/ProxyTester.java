@@ -17,6 +17,8 @@ import io.netty.handler.codec.http.HttpHeaderValues;
 import io.netty.handler.codec.http.HttpMethod;
 import io.netty.handler.codec.http.HttpObjectAggregator;
 import io.netty.handler.codec.http.HttpVersion;
+import io.netty.handler.proxy.ProxyConnectionEvent;
+import io.netty.handler.proxy.ProxyHandler;
 import io.netty.handler.ssl.SslContext;
 import io.netty.handler.ssl.SslContextBuilder;
 import io.netty.resolver.NoopAddressResolverGroup;
@@ -30,17 +32,63 @@ import java.util.concurrent.TimeUnit;
 /** Asks a public "what is my IP" service through the proxy, using the same handlers as the game connection. */
 public final class ProxyTester {
     private static final String HOST = "checkip.amazonaws.com";
+    private static final long HANDSHAKE_TIMEOUT_MILLIS = 7000;
 
     private ProxyTester() {
     }
 
-    /** Completes with the IP address the outside world sees, or exceptionally when the proxy does not work. */
-    public static CompletableFuture<String> visibleIp(ProxyConfig config) {
-        return visibleIp(config, HOST, 443, true);
+    /**
+     * @param ip     the address the outside world sees
+     * @param millis how long it took to open the connection through the proxy
+     */
+    public record Result(ProxyType type, String ip, long millis) {
     }
 
-    static CompletableFuture<String> visibleIp(ProxyConfig config, String host, int port, boolean tls) {
-        CompletableFuture<String> result = new CompletableFuture<>();
+    /**
+     * Tests the proxy with the chosen type and, when that fails, with the other types. Completes
+     * exceptionally when the proxy works with none of them.
+     */
+    public static CompletableFuture<Result> test(ProxyConfig config) {
+        return test(config, HOST, 443, true);
+    }
+
+    static CompletableFuture<Result> test(ProxyConfig config, String host, int port, boolean tls) {
+        return attempt(config, host, port, tls).exceptionallyCompose(error -> {
+            ProxyFailure failure = ProxyFailure.of(error);
+            if (failure == ProxyFailure.UNREACHABLE || failure == ProxyFailure.BAD_LOGIN) {
+                return CompletableFuture.failedFuture(error);
+            }
+            ProxyType second = config.type().next();
+            CompletableFuture<Result> a = attempt(config.withType(second), host, port, tls);
+            CompletableFuture<Result> b = attempt(config.withType(second.next()), host, port, tls);
+            return firstSuccess(a, b).exceptionallyCompose(ignored -> {
+                // "Wrong password" from the type the proxy really speaks says more than the first error.
+                boolean badLogin = isBadLogin(a) || isBadLogin(b);
+                return CompletableFuture.failedFuture(!badLogin ? error : isBadLogin(a) ? a.exceptionNow() : b.exceptionNow());
+            });
+        });
+    }
+
+    private static boolean isBadLogin(CompletableFuture<Result> failed) {
+        return ProxyFailure.of(failed.exceptionNow()) == ProxyFailure.BAD_LOGIN;
+    }
+
+    /** Fails only after both have failed. */
+    private static CompletableFuture<Result> firstSuccess(CompletableFuture<Result> a, CompletableFuture<Result> b) {
+        CompletableFuture<Result> first = new CompletableFuture<>();
+        a.thenAccept(first::complete);
+        b.thenAccept(first::complete);
+        CompletableFuture.allOf(a, b).exceptionally(error -> {
+            if (a.isCompletedExceptionally() && b.isCompletedExceptionally()) {
+                first.completeExceptionally(error);
+            }
+            return null;
+        });
+        return first;
+    }
+
+    private static CompletableFuture<Result> attempt(ProxyConfig config, String host, int port, boolean tls) {
+        CompletableFuture<Result> result = new CompletableFuture<>();
         EventLoopGroup group = new MultiThreadIoEventLoopGroup(1, NioIoHandler.newFactory());
         new Bootstrap()
                 .group(group)
@@ -50,13 +98,15 @@ public final class ProxyTester {
                 .handler(new ChannelInitializer<SocketChannel>() {
                     @Override
                     protected void initChannel(SocketChannel channel) throws Exception {
-                        channel.pipeline().addLast(ProxyRouter.createHandler(config));
+                        ProxyHandler proxy = ProxyRouter.createHandler(config);
+                        proxy.setConnectTimeoutMillis(HANDSHAKE_TIMEOUT_MILLIS);
+                        channel.pipeline().addLast(proxy);
                         if (tls) {
                             SslContext ssl = SslContextBuilder.forClient().endpointIdentificationAlgorithm("HTTPS").build();
                             channel.pipeline().addLast(ssl.newHandler(channel.alloc(), host, port));
                         }
                         channel.pipeline().addLast(new HttpClientCodec(), new HttpObjectAggregator(8192),
-                                new ResponseHandler(host, result));
+                                new ResponseHandler(config.type(), host, result));
                     }
 
                     @Override
@@ -71,15 +121,19 @@ public final class ProxyTester {
                         result.completeExceptionally(future.cause());
                     }
                 });
-        return result.orTimeout(15, TimeUnit.SECONDS)
+        return result.orTimeout(10, TimeUnit.SECONDS)
                 .whenComplete((ip, error) -> group.shutdownGracefully(0, 1, TimeUnit.SECONDS));
     }
 
     private static final class ResponseHandler extends SimpleChannelInboundHandler<FullHttpResponse> {
+        private final long start = System.nanoTime();
+        private final ProxyType type;
         private final String host;
-        private final CompletableFuture<String> result;
+        private final CompletableFuture<Result> result;
+        private long millis;
 
-        private ResponseHandler(String host, CompletableFuture<String> result) {
+        private ResponseHandler(ProxyType type, String host, CompletableFuture<Result> result) {
+            this.type = type;
             this.host = host;
             this.result = result;
         }
@@ -93,9 +147,17 @@ public final class ProxyTester {
         }
 
         @Override
+        public void userEventTriggered(ChannelHandlerContext ctx, Object event) {
+            if (event instanceof ProxyConnectionEvent) {
+                millis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+            }
+            ctx.fireUserEventTriggered(event);
+        }
+
+        @Override
         protected void channelRead0(ChannelHandlerContext ctx, FullHttpResponse response) {
             if (response.status().code() == 200) {
-                result.complete(response.content().toString(StandardCharsets.UTF_8).trim());
+                result.complete(new Result(type, response.content().toString(StandardCharsets.UTF_8).trim(), millis));
             } else {
                 result.completeExceptionally(new IOException("HTTP " + response.status().code()));
             }

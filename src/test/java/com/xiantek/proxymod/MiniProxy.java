@@ -22,6 +22,8 @@ final class MiniProxy implements AutoCloseable {
     private final int backendPort;
     private final String username;
     private final String password;
+    /** When set, only this protocol is understood and everything else is hung up on. */
+    volatile ProxyType only;
 
     MiniProxy(int port, int backendPort, String username, String password) throws IOException {
         this.server = new ServerSocket(port, 50, InetAddress.getLoopbackAddress());
@@ -68,6 +70,10 @@ final class MiniProxy implements AutoCloseable {
             DataInputStream in = new DataInputStream(client.getInputStream());
             OutputStream out = client.getOutputStream();
             int first = in.readUnsignedByte();
+            ProxyType spoken = first == 5 ? ProxyType.SOCKS5 : first == 4 ? ProxyType.SOCKS4 : ProxyType.HTTP;
+            if (only != null && only != spoken) {
+                return;
+            }
             boolean accepted = switch (first) {
                 case 5 -> socks5(in, out);
                 case 4 -> socks4(in, out);

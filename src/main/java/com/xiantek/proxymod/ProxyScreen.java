@@ -154,16 +154,18 @@ public final class ProxyScreen extends Screen {
         }
         int id = ++testId;
         status = Texts.of("Testing...", "Testowanie...").withStyle(ChatFormatting.YELLOW);
-        ProxyTester.visibleIp(config).whenComplete((ip, error) -> minecraft.execute(() -> {
+        ProxyTester.test(config).whenComplete((result, error) -> minecraft.execute(() -> {
             if (id != testId) {
                 return;
             }
             if (error == null) {
-                status = Texts.of("Works! Your IP: ", "Działa! Twoje IP: ").append(ip)
+                setType(result.type());
+                status = Texts.of("Works! Your IP: ", "Działa! Twoje IP: ")
+                        .append(result.ip() + " (" + result.millis() + " ms)")
                         .withStyle(ChatFormatting.GREEN);
             } else {
                 ProxyMod.LOGGER.warn("Proxy test failed", error);
-                status = Texts.of("Proxy does not work", "Proxy nie działa").withStyle(ChatFormatting.RED);
+                status = Texts.of(ProxyFailure.of(error)).withStyle(ChatFormatting.RED);
             }
         }));
     }

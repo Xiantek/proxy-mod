@@ -11,6 +11,7 @@ import io.netty.channel.EventLoopGroup;
 import io.netty.channel.MultiThreadIoEventLoopGroup;
 import io.netty.channel.nio.NioIoHandler;
 import io.netty.channel.socket.nio.NioSocketChannel;
+import io.netty.handler.proxy.ProxyConnectException;
 import io.netty.util.ReferenceCountUtil;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -26,6 +27,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -62,20 +64,55 @@ class ProxyConnectionTest {
         return new ProxyConfig(true, type, "127.0.0.1", proxy.port(), username, password);
     }
 
+    private static ProxyTester.Result test(ProxyConfig config) throws Exception {
+        return ProxyTester.test(config, "ip.example", 80, false).get(20, TimeUnit.SECONDS);
+    }
+
+    private static ProxyFailure testFailure(ProxyConfig config) {
+        return ProxyFailure.of(assertThrows(ExecutionException.class, () -> test(config)));
+    }
+
     @ParameterizedTest
     @EnumSource(ProxyType.class)
     void testerReportsTheVisibleIp(ProxyType type) throws Exception {
-        String ip = ProxyTester.visibleIp(config(type, "user", "secret"), "ip.example", 80, false).get(10, TimeUnit.SECONDS);
-        assertEquals(IP, ip);
+        ProxyTester.Result result = test(config(type, "user", "secret"));
+        assertEquals(IP, result.ip());
+        assertEquals(type, result.type());
         assertEquals(List.of("ip.example:80"), proxy.targets);
     }
 
     @ParameterizedTest
     @EnumSource(ProxyType.class)
-    void testerFailsOnWrongCredentials(ProxyType type) {
-        assertThrows(Exception.class, () ->
-                ProxyTester.visibleIp(config(type, "wrong", "wrong"), "ip.example", 80, false).get(10, TimeUnit.SECONDS));
+    void testerFindsTheRealType(ProxyType real) throws Exception {
+        proxy.only = real;
+        for (ProxyType chosen : ProxyType.values()) {
+            assertEquals(real, test(config(chosen, "user", "secret")).type(), "chosen " + chosen);
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = ProxyType.class, names = {"SOCKS5", "HTTP"})
+    void testerExplainsWrongCredentials(ProxyType real) {
+        proxy.only = real;
+        for (ProxyType chosen : ProxyType.values()) {
+            assertEquals(ProxyFailure.BAD_LOGIN, testFailure(config(chosen, "wrong", "wrong")), "chosen " + chosen);
+        }
+        assertEquals(ProxyFailure.BAD_LOGIN, testFailure(config(real, "", "")));
         assertTrue(proxy.targets.isEmpty());
+    }
+
+    @Test
+    void testerExplainsUnreachableProxy() throws Exception {
+        proxy.close();
+        assertEquals(ProxyFailure.UNREACHABLE, testFailure(config(ProxyType.SOCKS5, "", "")));
+    }
+
+    @Test
+    void explainsRefusalAndTimeout() {
+        String prefix = "socks5, none, /1.2.3.4:1080 => /203.0.113.5:25565, ";
+        assertEquals(ProxyFailure.REFUSED, ProxyFailure.of(new ProxyConnectException(prefix + "status: FORBIDDEN(2)")));
+        assertEquals(ProxyFailure.TIMEOUT, ProxyFailure.of(new ProxyConnectException(prefix + "timeout")));
+        assertEquals(ProxyFailure.BROKEN, ProxyFailure.of(new ProxyConnectException(prefix + "disconnected")));
     }
 
     @ParameterizedTest
@@ -151,7 +188,7 @@ class ProxyConnectionTest {
                             usable.complete(false);
                         }
                     });
-                    ProxyRouter.install(channel.pipeline(), config);
+                    ProxyRouter.install(channel.pipeline(), config, Enum::name);
                 }
             }).connect(target).addListener(future -> {
                 if (!future.isSuccess()) {

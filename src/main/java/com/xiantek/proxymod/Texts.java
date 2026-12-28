@@ -14,6 +14,10 @@ public final class Texts {
         return Component.literal(isPolish ? polish : english);
     }
 
+    public static MutableComponent of(ProxyFailure failure) {
+        return of(failure.english, failure.polish);
+    }
+
     public static Component menuButton() {
         return ProxyMod.config().isActive() ? of("Proxy: ON", "Proxy: WŁ.") : of("Proxy: OFF", "Proxy: WYŁ.");
     }

@@ -9,11 +9,13 @@ import io.netty.handler.proxy.ProxyHandler;
 import io.netty.handler.proxy.Socks4ProxyHandler;
 import io.netty.handler.proxy.Socks5ProxyHandler;
 
+import java.net.ConnectException;
 import java.net.Inet6Address;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.SocketAddress;
 import java.net.UnknownHostException;
+import java.util.function.Function;
 
 /**
  * Sits at the front of a client pipeline and, once the destination is known, routes the connection
@@ -21,29 +23,45 @@ import java.net.UnknownHostException;
  */
 public final class ProxyRouter extends ChannelOutboundHandlerAdapter {
     private final ProxyConfig config;
+    private final Function<ProxyFailure, String> describe;
 
-    private ProxyRouter(ProxyConfig config) {
+    private ProxyRouter(ProxyConfig config, Function<ProxyFailure, String> describe) {
         this.config = config;
+        this.describe = describe;
     }
 
-    public static void install(ChannelPipeline pipeline, ProxyConfig config) {
+    /** @param describe turns the reason into the text the player sees when the proxy cannot be reached */
+    public static void install(ChannelPipeline pipeline, ProxyConfig config, Function<ProxyFailure, String> describe) {
         if (config.isActive()) {
-            pipeline.addFirst("proxymod_router", new ProxyRouter(config));
+            pipeline.addFirst("proxymod_router", new ProxyRouter(config, describe));
         }
     }
 
     @Override
     public void connect(ChannelHandlerContext ctx, SocketAddress remote, SocketAddress local, ChannelPromise promise) {
-        if (!isLocal(remote)) {
-            try {
-                ctx.pipeline().addBefore(ctx.name(), "proxymod_proxy", createHandler(config));
-            } catch (Exception e) {
-                promise.tryFailure(e);
-                ctx.close();
-                return;
-            }
+        if (isLocal(remote)) {
+            ctx.connect(remote, local, promise);
+            return;
         }
-        ctx.connect(remote, local, promise);
+        try {
+            ctx.pipeline().addBefore(ctx.name(), "proxymod_proxy", createHandler(config));
+        } catch (Exception e) {
+            fail(promise, e);
+            ctx.close();
+            return;
+        }
+        ctx.connect(remote, local, ctx.newPromise().addListener(future -> {
+            if (future.isSuccess()) {
+                promise.trySuccess();
+            } else {
+                fail(promise, future.cause());
+            }
+        }));
+    }
+
+    private void fail(ChannelPromise promise, Throwable error) {
+        // No cause on purpose: the game would show the text of the cause instead of this one.
+        promise.tryFailure(new ConnectException(describe.apply(ProxyFailure.of(error))));
     }
 
     static ProxyHandler createHandler(ProxyConfig config) throws UnknownHostException {

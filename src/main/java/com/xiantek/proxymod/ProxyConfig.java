@@ -19,6 +19,10 @@ public record ProxyConfig(boolean enabled, ProxyType type, String host, int port
         return !username.isEmpty();
     }
 
+    public ProxyConfig withType(ProxyType newType) {
+        return new ProxyConfig(enabled, newType, host, port, username, password);
+    }
+
     /** host:port as shown in the address field; IPv6 hosts are bracketed. */
     public String address() {
         if (host.isEmpty()) {

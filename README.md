@@ -5,7 +5,7 @@
 ## Instalacja
 
 1. Zainstaluj [Fabric Loader](https://fabricmc.net/use/installer/) dla Minecrafta 1.21.11.
-2. Wrzuć `proxy-mod-1.0.0+1.21.11.jar` do folderu `.minecraft/mods`. Fabric API nie jest potrzebne.
+2. Wrzuć `proxy-mod-1.1.0+1.21.11.jar` do folderu `.minecraft/mods`. Fabric API nie jest potrzebne.
 
 ## Użycie
 
@@ -14,13 +14,15 @@
    - `host:port`
    - `host:port:login:hasło`
    - `socks5://login:hasło@host:port` (także `socks4://` i `http://`)
-3. **Testuj proxy** łączy się przez proxy z `checkip.amazonaws.com` i pokazuje IP, które widać z zewnątrz.
+3. **Testuj proxy** łączy się przez proxy z `checkip.amazonaws.com` i pokazuje IP, które widać z zewnątrz,
+   oraz czas połączenia. Jeśli wybrany typ nie działa, sprawdza pozostałe i ustawia właściwy.
 
 Zmiana działa od następnego połączenia z serwerem.
 
 ## Co warto wiedzieć
 
-- Gdy proxy nie działa, połączenie się nie udaje. Mod nigdy nie łączy się wtedy bezpośrednio.
+- Gdy proxy nie działa, połączenie się nie udaje. Mod nigdy nie łączy się wtedy bezpośrednio,
+  a gra pokazuje powód, np. zły login albo zablokowany port.
 - Przez proxy idzie gra, lista serwerów i pobieranie paczek zasobów z serwera. Logowanie do Mojanga, skiny,
   Realms i zapytania DNS idą zwykłym łączem.
 - Serwery z `prevent-proxy-connections=true` mogą odrzucić takie połączenie.

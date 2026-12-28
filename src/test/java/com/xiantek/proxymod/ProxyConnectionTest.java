@@ -1,0 +1,166 @@
+package com.xiantek.proxymod;
+
+import com.sun.net.httpserver.HttpServer;
+import io.netty.bootstrap.Bootstrap;
+import io.netty.buffer.Unpooled;
+import io.netty.channel.Channel;
+import io.netty.channel.ChannelHandlerContext;
+import io.netty.channel.ChannelInboundHandlerAdapter;
+import io.netty.channel.ChannelInitializer;
+import io.netty.channel.EventLoopGroup;
+import io.netty.channel.MultiThreadIoEventLoopGroup;
+import io.netty.channel.nio.NioIoHandler;
+import io.netty.channel.socket.nio.NioSocketChannel;
+import io.netty.util.ReferenceCountUtil;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class ProxyConnectionTest {
+    private static final String IP = "198.51.100.7";
+
+    private HttpServer backend;
+    private MiniProxy proxy;
+
+    @BeforeEach
+    void start() throws Exception {
+        backend = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        backend.createContext("/", exchange -> {
+            byte[] body = (IP + "\n").getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        backend.start();
+        proxy = new MiniProxy(0, backend.getAddress().getPort(), "user", "secret");
+    }
+
+    @AfterEach
+    void stop() throws Exception {
+        proxy.close();
+        backend.stop(0);
+    }
+
+    private ProxyConfig config(ProxyType type, String username, String password) {
+        return new ProxyConfig(true, type, "127.0.0.1", proxy.port(), username, password);
+    }
+
+    @ParameterizedTest
+    @EnumSource(ProxyType.class)
+    void testerReportsTheVisibleIp(ProxyType type) throws Exception {
+        String ip = ProxyTester.visibleIp(config(type, "user", "secret"), "ip.example", 80, false).get(10, TimeUnit.SECONDS);
+        assertEquals(IP, ip);
+        assertEquals(List.of("ip.example:80"), proxy.targets);
+    }
+
+    @ParameterizedTest
+    @EnumSource(ProxyType.class)
+    void testerFailsOnWrongCredentials(ProxyType type) {
+        assertThrows(Exception.class, () ->
+                ProxyTester.visibleIp(config(type, "wrong", "wrong"), "ip.example", 80, false).get(10, TimeUnit.SECONDS));
+        assertTrue(proxy.targets.isEmpty());
+    }
+
+    @ParameterizedTest
+    @EnumSource(ProxyType.class)
+    void gameConnectionToPublicServerUsesTheProxy(ProxyType type) throws Exception {
+        assertTrue(connect(config(type, "user", "secret"), new InetSocketAddress("203.0.113.5", 25565)));
+        assertEquals(List.of("203.0.113.5:25565"), proxy.targets);
+    }
+
+    @Test
+    void gameConnectionDoesNotFallBackToDirect() throws Exception {
+        assertFalse(connect(config(ProxyType.SOCKS5, "user", "wrong"), new InetSocketAddress("203.0.113.5", 25565)));
+        proxy.close();
+        assertFalse(connect(config(ProxyType.SOCKS5, "user", "secret"), new InetSocketAddress("203.0.113.5", 25565)));
+    }
+
+    @Test
+    void localServerIsReachedDirectly() throws Exception {
+        assertTrue(connect(config(ProxyType.SOCKS5, "user", "secret"), backend.getAddress()));
+        assertTrue(proxy.targets.isEmpty());
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = ProxyType.class, names = {"SOCKS5", "HTTP"})
+    void resourcePackDownloadsUseTheProxy(ProxyType type) throws Exception {
+        ProxyConfig config = config(type, "user", "secret");
+        JavaProxy.installAuthenticator(() -> config);
+        // java.net sends plain http:// requests to an HTTP proxy without CONNECT; MiniProxy relays only CONNECT.
+        String url = type == ProxyType.HTTP ? "https://203.0.113.5/" : "http://203.0.113.5/";
+        try (var in = URI.create(url).toURL().openConnection(JavaProxy.of(config)).getInputStream()) {
+            in.readAllBytes();
+        } catch (java.io.IOException e) {
+            // The backend does not speak TLS; what matters is that the proxy accepted the tunnel.
+            assertEquals(ProxyType.HTTP, type, e::toString);
+        }
+        assertFalse(proxy.targets.isEmpty());
+        assertTrue(proxy.targets.getFirst().startsWith("203.0.113.5:"));
+    }
+
+    @Test
+    void configSurvivesSaveAndLoad(@TempDir Path dir) throws Exception {
+        Path file = dir.resolve("config/proxymod.json");
+        assertEquals(ProxyConfig.EMPTY, ProxyConfigFile.load(file));
+        ProxyConfig config = config(ProxyType.HTTP, "user", "secret");
+        ProxyConfigFile.save(file, config);
+        assertEquals(config, ProxyConfigFile.load(file));
+        assertFalse(config.toString().contains("secret"));
+    }
+
+    /** Opens a connection the way the game does and reports whether the server answered. */
+    private static boolean connect(ProxyConfig config, InetSocketAddress target) throws Exception {
+        EventLoopGroup group = new MultiThreadIoEventLoopGroup(1, NioIoHandler.newFactory());
+        CompletableFuture<Boolean> usable = new CompletableFuture<>();
+        try {
+            new Bootstrap().group(group).channel(NioSocketChannel.class).handler(new ChannelInitializer<Channel>() {
+                @Override
+                protected void initChannel(Channel channel) {
+                    channel.pipeline().addLast(new ChannelInboundHandlerAdapter() {
+                        @Override
+                        public void channelActive(ChannelHandlerContext ctx) {
+                            // Fires before the proxy has answered; Netty queues the write until then.
+                            ctx.writeAndFlush(Unpooled.copiedBuffer("GET / HTTP/1.0\r\n\r\n", StandardCharsets.US_ASCII));
+                        }
+
+                        @Override
+                        public void channelRead(ChannelHandlerContext ctx, Object msg) {
+                            ReferenceCountUtil.release(msg);
+                            usable.complete(true);
+                        }
+
+                        @Override
+                        public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) {
+                            usable.complete(false);
+                        }
+                    });
+                    ProxyRouter.install(channel.pipeline(), config);
+                }
+            }).connect(target).addListener(future -> {
+                if (!future.isSuccess()) {
+                    usable.complete(false);
+                }
+            });
+            return usable.get(10, TimeUnit.SECONDS);
+        } finally {
+            group.shutdownGracefully(0, 1, TimeUnit.SECONDS);
+        }
+    }
+}

@@ -1,0 +1,55 @@
+plugins {
+    id 'fabric-loom' version "${loom_version}"
+}
+
+version = "${project.mod_version}+${project.minecraft_version}"
+group = 'com.xiantek'
+base.archivesName = 'proxy-mod'
+
+repositories {
+    mavenCentral()
+}
+
+dependencies {
+    minecraft "com.mojang:minecraft:${project.minecraft_version}"
+    mappings loom.officialMojangMappings()
+    modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
+
+    // Netty's proxy support is not part of Minecraft, so it is bundled in the mod jar.
+    for (artifact in ['netty-handler-proxy', 'netty-codec-socks']) {
+        implementation("io.netty:${artifact}:${project.netty_version}") { transitive = false }
+        include("io.netty:${artifact}:${project.netty_version}") { transitive = false }
+    }
+
+    testImplementation platform('org.junit:junit-bom:5.13.4')
+    testImplementation 'org.junit.jupiter:junit-jupiter'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+processResources {
+    def props = [version: project.version, minecraft_version: project.minecraft_version]
+    inputs.properties props
+    filesMatching('fabric.mod.json') { expand props }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.release = 21
+    options.encoding = 'UTF-8'
+}
+
+java {
+    sourceCompatibility = JavaVersion.VERSION_21
+    targetCompatibility = JavaVersion.VERSION_21
+}
+
+test {
+    useJUnitPlatform()
+}
+
+// Runs the real game with the finished mod jar, outside the development environment.
+tasks.register('prodClient', net.fabricmc.loom.task.prod.ClientProductionRunTask) {
+    if (project.hasProperty('runDirectory')) {
+        runDir = file(project.property('runDirectory'))
+    }
+    useXVFB = false
+}

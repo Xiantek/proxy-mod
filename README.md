@@ -1,0 +1,32 @@
+# Proxy Mod (Fabric, Minecraft 1.21.11)
+
+Łączy się z serwerami Minecraft przez proxy SOCKS5, SOCKS4 lub HTTP, więc serwer widzi IP proxy zamiast Twojego.
+
+## Instalacja
+
+1. Zainstaluj [Fabric Loader](https://fabricmc.net/use/installer/) dla Minecrafta 1.21.11.
+2. Wrzuć `proxy-mod-1.0.0+1.21.11.jar` do folderu `.minecraft/mods`. Fabric API nie jest potrzebne.
+
+## Użycie
+
+1. Wejdź w **Tryb wieloosobowy** i kliknij **Proxy** w lewym górnym rogu.
+2. Wpisz proxy i kliknij **Gotowe**. Obsługiwane formaty:
+   - `host:port`
+   - `host:port:login:hasło`
+   - `socks5://login:hasło@host:port` (także `socks4://` i `http://`)
+3. **Testuj proxy** łączy się przez proxy z `checkip.amazonaws.com` i pokazuje IP, które widać z zewnątrz.
+
+Zmiana działa od następnego połączenia z serwerem.
+
+## Co warto wiedzieć
+
+- Gdy proxy nie działa, połączenie się nie udaje. Mod nigdy nie łączy się wtedy bezpośrednio.
+- Przez proxy idzie gra, lista serwerów i pobieranie paczek zasobów z serwera. Logowanie do Mojanga, skiny,
+  Realms i zapytania DNS idą zwykłym łączem.
+- Serwery z `prevent-proxy-connections=true` mogą odrzucić takie połączenie.
+- Serwery w sieci lokalnej są łączone bezpośrednio.
+- Hasło jest zapisane zwykłym tekstem w `config/proxymod.json`.
+
+## Budowanie
+
+`./gradlew build` (Java 21), wynik jest w `build/libs`.

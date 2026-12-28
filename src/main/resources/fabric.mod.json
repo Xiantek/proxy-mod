@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "id": "proxymod",
+  "version": "${version}",
+  "name": "Proxy Mod",
+  "description": "Join Minecraft servers through a SOCKS5, SOCKS4 or HTTP proxy.",
+  "authors": ["Xiantek"],
+  "environment": "client",
+  "entrypoints": {
+    "client": ["com.xiantek.proxymod.ProxyMod"]
+  },
+  "mixins": ["proxymod.mixins.json"],
+  "depends": {
+    "fabricloader": ">=0.17.0",
+    "minecraft": "${minecraft_version}",
+    "java": ">=21"
+  }
+}

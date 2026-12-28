@@ -18,10 +18,12 @@ use crate::data::GAME;
 use crate::farm::{FarmData, Job, Stats};
 use crate::captcha::Captcha;
 use crate::lobby::LobbyData;
+use crate::items;
 use crate::local::Session;
 use crate::net::{self, Fail, Net};
 use crate::physics::Body;
 use crate::proto::{self, Dir, Phase, Raw, Val, decode, encode, name_of, reid};
+use crate::speed::Speed;
 use crate::state::State;
 use crate::store::{AccountCfg, Store};
 use crate::text::{clean, normalize, of, plain};
@@ -78,6 +80,8 @@ pub struct View {
     pub farm_note: String,
     /// Farma czeka na cos, co musi zrobic czlowiek.
     pub farm_trouble: bool,
+    /// Dziesiate czesci liscia na sekunde, potwierdzone przez serwer.
+    pub speed: Option<u32>,
     pub stats: Stats,
     /// Rosnie z kazda nowa linia dziennika.
     pub lines: u64,
@@ -213,7 +217,9 @@ impl Account {
             if !c.quiet() || !c.placed {
                 return;
             }
-            if !c.loaded && c.state.world.has(c.state.me.pos.x, c.state.me.pos.z) {
+            c.unloaded = if c.loaded { 0 } else { c.unloaded + 1 };
+            // Tak jak gra: po 3 sekundach idzie dalej takze w pustym swiecie logowania.
+            if !c.loaded && (c.unloaded > 60 || c.state.world.has(c.state.me.pos.x, c.state.me.pos.z)) {
                 c.loaded = true;
                 c.send("player_loaded", Val::Null);
             }
@@ -304,9 +310,14 @@ pub struct Core {
     next_session: u64,
     pub local: Option<u64>,
     pub waiting: VecDeque<u64>,
+    /// Okienko z haslem, na ktore nikt jeszcze nie odpowiedzial: od kiedy mozna i w jakiej fazie.
+    pub asked: Option<(Instant, Phase, serde_json::Value)>,
     bundle: bool,
     placed: bool,
     loaded: bool,
+    /// Ile tickow czekamy na swiat wokol postaci.
+    unloaded: u32,
+    pub speed: Speed,
     pub ready: bool,
     sequence: i64,
     pub slot_updates: u64,
@@ -402,9 +413,12 @@ impl Core {
             next_session: 0,
             local: None,
             waiting: VecDeque::new(),
+            asked: None,
             bundle: false,
             placed: false,
             loaded: false,
+            unloaded: 0,
+            speed: Speed::default(),
             ready: false,
             sequence: 0,
             slot_updates: 0,
@@ -421,6 +435,7 @@ impl Core {
 
     fn clear(&mut self) {
         self.state = State::default();
+        self.asked = None;
         self.body = Body::default();
         (self.in_phase, self.out_phase) = (Phase::Login, Phase::Login);
         self.owed.clear();
@@ -461,6 +476,7 @@ impl Core {
             status: self.status,
             detail: match self.retry_at {
                 Some(t) => format!("{}. Ponowię za {} s", self.detail, t.saturating_duration_since(Instant::now()).as_secs() + 1),
+                None if self.detail.is_empty() && self.conn.is_some() => self.entry_problem().unwrap_or_default().into(),
                 None => self.detail.clone(),
             },
             open: self.local.is_some(),
@@ -471,6 +487,7 @@ impl Core {
             players: if online { s.players.len() } else { 0 },
             farm_note: self.farm.note.clone(),
             farm_trouble: self.farm.trouble,
+            speed: self.speed.rate(Instant::now(), self.cfg.farm.leaves_per_second()).filter(|_| online).map(|r| (r * 10.0).round() as u32),
             stats: self.farm.stats,
             lines: self.logged,
         };
@@ -548,9 +565,15 @@ impl Core {
                 // Miejsce farmienia zna najlepiej samo konto.
                 self.cfg.aim = old.aim.take();
                 let new = &self.cfg;
+                if old.farm.leaves_per_second() != new.farm.leaves_per_second() {
+                    self.speed = Speed::default();
+                }
                 if old.farm.on != new.farm.on {
                     self.farm.note.clear();
                     self.farm.trouble = false;
+                }
+                if old.password != new.password {
+                    self.lobby.logins = 0;
                 }
                 if old.token != new.token || old.premium != new.premium {
                     self.premium = None;
@@ -705,6 +728,13 @@ impl Core {
         }
     }
 
+    /// Zamyka w otwartej grze okienko, na ktore odpowiedziala aplikacja.
+    pub fn hide_dialog(&self) {
+        if self.in_phase == Phase::Play {
+            self.forward(&Arc::new(encode(Phase::Play, Dir::Client, "clear_dialog", &map! {})));
+        }
+    }
+
     /// Odpowiedz, ktorej serwer oczekuje. Daje ja otwarta gra, a jesli zniknie, to my.
     fn answer(&mut self, reply: Reply) {
         if self.local.is_some() {
@@ -853,6 +883,7 @@ impl Core {
                 let d = decode(Phase::Config, Dir::Client, raw)?;
                 self.on_dialog(d.get("dialog"));
             }
+            "clear_dialog" => self.asked = None,
             "finish_configuration" => {
                 self.state.finish_config();
                 self.config_version += 1;
@@ -883,6 +914,7 @@ impl Core {
                 self.body = Body::default();
                 (self.placed, self.loaded, self.ready) = (false, false, true);
                 self.lobby.reset();
+                self.forget_dialog();
                 self.captcha = Captcha::default();
                 self.set_status(Status::Online, "");
                 self.log(Kind::Info, "Konto jest na serwerze");
@@ -904,15 +936,27 @@ impl Core {
                 self.log(Kind::Info, "Postać zginęła");
                 self.plan_respawn();
             }
+            "block_change" => self.leaves_seen([p.get("type").int() as u32]),
+            "multi_block_change" => self.leaves_seen(p.get("records").list().iter().map(|r| r.int() as i32 as u32 >> 12)),
             "window_items" | "set_slot" | "set_player_inventory" | "set_cursor_item" => self.slot_updates += 1,
             "show_dialog" => {
                 let d = decode(Phase::Play, Dir::Client, raw)?;
                 self.on_dialog(d.get("dialog"));
             }
+            "clear_dialog" => self.asked = None,
             "system_chat" | "profileless_chat" | "player_chat" | "set_title_text" | "set_title_subtitle" | "action_bar" => self.on_text(name, raw),
             _ => {}
         }
         Ok(())
+    }
+
+    fn leaves_seen(&mut self, states: impl IntoIterator<Item = u32>) {
+        for _ in states.into_iter().filter(|s| GAME.blocks.name(*s).contains("leaves")) {
+            // Liscie z tla liczy sama farma.
+            if self.speed.confirmed(Instant::now()) && self.local.is_some() {
+                self.farm.stats.cycles += 1;
+            }
+        }
     }
 
     fn plan_respawn(&mut self) {
@@ -1063,6 +1107,7 @@ impl Core {
     pub fn place(&mut self, hit: &Hit, state: u32) {
         let at = plus(hit.pos, FACES[hit.face]);
         self.use_on(hit);
+        self.speed.placed(Instant::now());
         if self.state.world.state(at) == Some(0) {
             self.state.world.predict(at, state, self.sequence);
         }
@@ -1127,6 +1172,7 @@ impl Core {
         self.farm_look_back();
         self.flush_signed();
         self.local = Some(id);
+        self.speed = Speed::default();
         let has_chunks = !self.state.world.chunks.is_empty();
         let Some(session) = self.sessions.get_mut(&id) else { return };
         for raw in self.state.replay(OUR_TELEPORT) {
@@ -1155,9 +1201,11 @@ impl Core {
             return;
         }
         self.local = None;
+        self.speed = Speed::default();
         if self.conn.is_none() {
             return;
         }
+        self.farm_moved_by_hand();
         // Najpierw to, na co serwer czeka, potem puszczenie wszystkich przyciskow.
         for reply in std::mem::take(&mut self.owed) {
             self.reply(reply);
@@ -1274,9 +1322,11 @@ impl Core {
                 _ => {}
             },
             "use_item" => self.hands.using = true,
+            "block_place" if self.state.item(self.state.held).is_some_and(items::is_leaves) => self.speed.placed(Instant::now()),
             "block_dig" if read()?.get("status").int() == 5 => self.hands.using = false,
             "close_window" => self.state.window = None,
-            "custom_click_action" => self.state.dialog = None,
+            // Czlowiek (albo mod w grze) odpowiedzial pierwszy.
+            "custom_click_action" | "chat_command" | "chat_command_signed" => self.forget_dialog(),
             _ => {}
         }
         self.send_raw(raw);

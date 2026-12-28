@@ -72,6 +72,12 @@ zamknięciu programu, w `%APPDATA%\Konta Minecraft\statystyki.json`.
 - Gdy serwer pokaże captchę, konto dostaje pomarańczową kropkę i napis **Wymagana captcha**, a farma czeka. Program jej nie
   rozwiązuje: kliknij **Otwórz w Minecrafcie** i przejdź ją, a po zamknięciu gry konto wróci do pracy.
 - Gdy proxy nie działa, konto się nie łączy. Nigdy nie wchodzi wtedy ze zwykłym IP.
+- **Hasło na serwerze** (tylko non-premium): konto samo wpisuje je w okienku „Logowanie” albo komendą `/login`.
+- **Tryb do wybrania w lobby**: konto próbuje do skutku, także po wyrzuceniu do lobby.
+- **Komenda powrotu na farmę** (np. `/home farma`): konto używa jej, gdy po wejściu albo śmierci stoi gdzie indziej.
+- W podglądzie konta widać liście na sekundę potwierdzone przez serwer i to, czy zgadzają się z ustawieniami.
+- Przy kilku kontach premium „Kopiuj kod i wybierz konto” otwiera prywatne okno przeglądarki. Zamknij je przed
+  dodaniem następnego konta.
 - Konto premium loguje się i zgłasza wejście na serwer przez swoje proxy, więc działa też na serwerach
   z `prevent-proxy-connections=true`, o ile proxy ma jedno stałe IP.
 - Wiadomości na czacie nie są podpisane. Serwer z `enforce-secure-profile=true` może je odrzucać, komendy działają.

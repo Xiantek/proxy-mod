@@ -168,3 +168,15 @@ fn apple_bot_w_grze_dostaje_szybkosc_z_aplikacji() {
     assert_eq!(now, serde_json::json!({"tickDelay": 1, "turboMode": true, "sellCommand": "ah wystaw 9000"}));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn prywatne_okno_przegladarki() {
+    use konta::browser::{private_flag, program};
+    let flag = |command: &str| program(command).and_then(private_flag);
+    assert_eq!(program(r#""C:\Program Files\Google\Chrome\Application\chrome.exe" --single-argument %1"#), Some(r"C:\Program Files\Google\Chrome\Application\chrome.exe"));
+    assert_eq!(flag(r#""C:\Program Files\Google\Chrome\Application\chrome.exe" --single-argument %1"#), Some("--incognito"));
+    assert_eq!(flag(r"C:\Edge\msedge.exe --single-argument %1"), Some("--inprivate"));
+    assert_eq!(flag(r#""C:\Users\Ja\AppData\Local\Programs\Opera GX\opera.exe" -noautoupdate -- "%1""#), Some("--private"));
+    assert_eq!(flag(r#""C:\Program Files\Mozilla Firefox\firefox.exe" -osint -url "%1""#), Some("-private-window"));
+    assert_eq!(flag(r#""C:\Inne\inna.exe" "%1""#), None);
+}

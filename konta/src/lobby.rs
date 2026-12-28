@@ -10,6 +10,10 @@ use crate::proto::{Dir, Phase, Val, id_of, put_string, put_varint};
 use crate::text::{has, normalize, plain};
 
 const LOGIN_WORDS: [&str; 8] = ["logow", "zaloguj", "login", "log in", "hasl", "password", "autoryz", "auth"];
+const SELECTOR: [&str; 14] = [
+    "wybor tryb", "wybierz tryb", "zmien tryb", "lista trybow", "tryby", "wybor serwer", "wybierz serwer", "lista serwerow", "serwery", "server selector",
+    "game selector", "nawigator", "navigator", "menu gier",
+];
 const PASSWORD_FIELD: [&str; 2] = ["hasl", "pass"];
 const REFUSE: [&str; 10] = ["rozlacz", "disconnect", "anuluj", "cancel", "wstecz", "back", "wyjdz", "exit", "ostrzez", "warning"];
 const SUBMIT: [&str; 10] = ["zaloguj", "zarejestruj", "login", "log in", "sign in", "potwierdz", "zatwierdz", "wejdz", "wyslij", "submit"];
@@ -20,9 +24,13 @@ pub struct LobbyData {
     pub note: String,
     clock: u64,
     login_at: u64,
-    logins: u32,
+    pub logins: u32,
     next: u64,
-    reply: Option<(Instant, Answer)>,
+    /// Od kiedy otwarte menu nie ma szukanego trybu. Serwery wypelniaja je z opoznieniem.
+    waits: Option<u64>,
+    opens: u32,
+    picks: u32,
+    missed: u32,
 }
 
 impl LobbyData {
@@ -32,9 +40,14 @@ impl LobbyData {
 }
 
 impl Core {
+    /// Konto premium wchodzi przez Microsoft, wiec serwer nie chce od niego hasla.
+    fn password(&self) -> &str {
+        if self.cfg.premium { "" } else { &self.cfg.password }
+    }
+
     pub fn lobby_message(&mut self, text: &str) {
         let l = &self.lobby;
-        if self.cfg.password.is_empty() || self.local.is_some() || l.logins >= 2 || l.login_at > 0 {
+        if self.password().is_empty() || self.local.is_some() || l.logins >= 2 || l.login_at > 0 {
             return;
         }
         if normalize(text).contains("/login") {
@@ -47,53 +60,80 @@ impl Core {
         if self.lobby.login_at > 0 && self.lobby.clock >= self.lobby.login_at {
             self.lobby.login_at = 0;
             self.lobby.logins += 1;
-            let command = format!("/login {}", self.cfg.password);
+            let command = format!("/login {}", self.password());
             self.say(&command);
         }
         self.lobby.busy = !self.captcha.on && self.choose_mode();
     }
 
     /// Kompas lub "wybor trybu" w pasku znaczy, ze jestesmy w lobby.
+    pub fn selector(&self) -> Option<usize> {
+        let named = |i: &usize| self.state.item(*i).is_some_and(|it| has(&items::label(it), &SELECTOR));
+        let compass = |i: &usize| self.state.item(*i).is_some_and(|it| items::name(it) == "compass");
+        (0..9).find(named).or_else(|| (0..9).find(compass))
+    }
+
+    /// Probuje do skutku: konto ma trafic na swoj tryb takze wtedy, gdy ten akurat sie restartuje.
     fn choose_mode(&mut self) -> bool {
         let wanted = normalize(&self.cfg.mode);
-        if wanted.is_empty() || self.has_farm_items() {
+        // Przed zalogowaniem serwer i tak nie przyjmie klikniec.
+        if wanted.is_empty() || self.has_farm_items() || self.asked.is_some() {
             return false;
         }
-        let named = |i: &usize| self.state.item(*i).is_some_and(|it| has(&items::label(it), &["wybor trybu", "wybierz tryb", "tryby", "serwery", "server selector"]));
-        let compass = |i: &usize| self.state.item(*i).is_some_and(|it| items::name(it) == "compass");
-        let Some(selector) = (0..9).find(named).or_else(|| (0..9).find(compass)) else { return false };
+        let found = self.state.window.as_ref().filter(|w| w.filled).and_then(|w| {
+            let menu = w.bag.slots.len().saturating_sub(36);
+            // Przy remisie wygrywa pierwszy przedmiot.
+            (0..menu).rev().filter_map(|i| Some((fits(w.bag.get(i)?, &wanted)?, i))).max_by_key(|(score, _)| *score).map(|(_, i)| i)
+        });
+        let selector = self.selector();
+        // Niektore serwery same otwieraja menu, bez przedmiotu w pasku.
+        if selector.is_none() && found.is_none() {
+            return false;
+        }
         self.lobby.note = format!("Lobby: wybiera tryb {}", self.cfg.mode);
         let clock = self.lobby.clock;
         if clock < self.lobby.next {
             return true;
         }
-        let Some(w) = self.state.window.as_ref().filter(|w| w.filled) else {
+        if let Some(slot) = found {
+            self.click(slot, 0, 0);
+            if self.lobby.picks % 10 == 0 {
+                self.log(Kind::Info, format!("Lobby: wybieram {}", self.cfg.mode));
+            }
+            self.lobby.picks += 1;
+            (self.lobby.waits, self.lobby.missed) = (None, 0);
+            self.lobby.next = clock + if self.lobby.picks < 6 { 60 } else { 200 };
+        } else if self.state.window.is_some() {
+            if clock < *self.lobby.waits.get_or_insert(clock) + 40 {
+                return true;
+            }
+            if self.lobby.missed == 0 {
+                self.log(Kind::Info, format!("Lobby: w menu nie ma trybu „{}”", self.cfg.mode));
+            }
+            self.lobby.missed += 1;
+            self.lobby.waits = None;
+            self.close_window();
+            self.lobby.next = clock + if self.lobby.missed < 6 { 20 } else { 200 };
+        } else if let Some(selector) = selector {
+            self.lobby.opens += 1;
+            if self.lobby.opens % 3 == 0 {
+                // Serwer mogl przegapic zmiane slotu.
+                self.select((selector + 1) % 9);
+            }
             self.select(selector);
             self.use_item();
             self.swing();
-            self.lobby.next = clock + 40;
-            return true;
-        };
-        let tight = |s: &str| s.chars().filter(char::is_ascii_alphanumeric).collect::<String>();
-        let short = tight(&wanted);
-        let menu = w.bag.slots.len().saturating_sub(36);
-        let slot = (0..menu).find(|i| {
-            w.bag.get(*i).map(items::label).is_some_and(|l| l.contains(&wanted) || !short.is_empty() && tight(&l).contains(&short))
-        });
-        if let Some(slot) = slot {
-            self.click(slot, 0, 0);
-            self.log(Kind::Info, format!("Lobby: wybieram {}", self.cfg.mode));
-            self.lobby.next = clock + 80;
-        } else {
-            self.log(Kind::Info, format!("Lobby: w menu nie ma trybu „{}”", self.cfg.mode));
-            self.close_window();
-            self.lobby.next = clock + 200;
+            self.lobby.waits = None;
+            self.lobby.next = clock + 30;
         }
         true
     }
 
     /// Okienko logowania (dialog z 1.21.6+).
     pub fn on_dialog(&mut self, holder: &Val) {
+        if self.cfg.premium {
+            return;
+        }
         let d = match holder {
             Val::Bin(b) => Some(nbt::simple(b)),
             _ => match holder.get("data") {
@@ -101,29 +141,66 @@ impl Core {
                 data => Some(nbt::simple(data.bin())),
             },
         };
-        let Some(reply) = d.and_then(|d| answer_dialog(&d, &self.cfg.password)) else { return };
-        if self.lobby.logins < 2 {
-            self.lobby.logins += 1;
-            self.lobby.reply = Some((Instant::now() + Duration::from_millis(800), reply));
+        // Samo rozpoznanie okienka nie zalezy od hasla: moze go jeszcze nie byc w ustawieniach.
+        self.asked = d.filter(|d| answer_dialog(d, "x").is_some()).map(|d| (Instant::now() + Duration::from_millis(800), self.out_phase, d));
+    }
+
+    pub fn forget_dialog(&mut self) {
+        (self.asked, self.state.dialog) = (None, None);
+    }
+
+    /// Czego brakuje, zeby konto weszlo dalej.
+    pub fn entry_problem(&self) -> Option<&'static str> {
+        if self.asked.is_none() {
+            let lobby = self.local.is_none() && !self.has_farm_items() && self.selector().is_some();
+            return if lobby && self.cfg.farm.on && self.cfg.mode.is_empty() {
+                Some("Konto stoi w lobby. Wpisz tryb do wybrania w Ustawieniach konta")
+            } else {
+                (lobby && self.lobby.missed >= 3).then_some("W menu lobby nie ma takiego trybu. Popraw jego nazwę w Ustawieniach konta")
+            };
+        }
+        if self.password().is_empty() {
+            Some("Serwer prosi o hasło. Wpisz je w Ustawieniach konta")
+        } else {
+            (self.lobby.logins >= 2).then_some("Serwer nie przyjął hasła. Popraw je w Ustawieniach konta")
         }
     }
 
+    /// Wpisuje haslo takze wtedy, gdy konto jest otwarte w Minecrafcie albo haslo podano dopiero teraz.
     pub fn finish_dialog(&mut self, now: Instant) {
-        let Some((_, reply)) = self.lobby.reply.take_if(|(at, _)| now >= *at) else { return };
-        // Gdy okno gry jest otwarte, haslo wpisuje czlowiek.
-        if self.local.is_some() || self.conn.is_none() {
+        let Some((at, phase, d)) = &self.asked else { return };
+        if now < *at || *phase != self.out_phase || self.lobby.logins >= 2 || self.conn.is_none() {
             return;
         }
-        self.log(Kind::Info, "Wypełniam okienko logowania");
+        let Some(reply) = answer_dialog(d, self.password()) else { return };
         match reply {
             Answer::Command(c) if self.out_phase == Phase::Play => self.send("chat_command", map! { "command" => c }),
-            Answer::Command(_) => {}
+            Answer::Command(_) => return,
             Answer::Custom(id, payload) => {
                 let raw = custom_click(self.out_phase, &id, &payload);
                 self.conn.iter().for_each(|c| c.send(raw.clone()));
             }
         }
-        self.state.dialog = None;
+        self.log(Kind::Info, "Wpisuję hasło w okienku logowania");
+        self.lobby.logins += 1;
+        self.forget_dialog();
+        self.hide_dialog();
+    }
+}
+
+/// Jak dobrze przedmiot z menu pasuje do szukanego trybu.
+fn fits(item: &Val, wanted: &str) -> Option<u8> {
+    let tight = |s: &str| s.chars().filter(char::is_ascii_alphanumeric).collect::<String>();
+    let label = items::label(item);
+    let (short, name) = (tight(wanted), tight(&label));
+    if !short.is_empty() && name == short || label == wanted {
+        Some(4)
+    } else if label.contains(wanted) || !short.is_empty() && name.contains(&short) {
+        Some(3)
+    } else if wanted.split(' ').all(|w| label.contains(w)) {
+        Some(2)
+    } else {
+        items::lore(item).contains(wanted).then_some(1)
     }
 }
 
@@ -247,16 +324,25 @@ mod tests {
             Some(w)
         };
         c.state.window = menu(1, item("stone", "ʙᴏxᴘᴠᴘ"));
+        // Menu moze sie jeszcze wczytywac.
+        (0..60).for_each(|_| c.lobby_tick());
+        assert!(log(&c).is_empty() && c.state.window.is_some());
         (0..40).for_each(|_| c.lobby_tick());
         assert_eq!(log(&c), ["Lobby: w menu nie ma trybu „EARTH SMP”"]);
         c.state.window = menu(2, item("grass_block", "§2ᴇᴀʀᴛʜsᴍᴘ"));
-        (0..200).for_each(|_| c.lobby_tick());
+        (0..60).for_each(|_| c.lobby_tick());
         assert_eq!(log(&c)[1], "Lobby: wybieram EARTH SMP");
         c.state.window = None;
         // Nozyce znacza, ze konto jest juz na farmie.
         c.state.inventory.slots[36] = item("shears", "Nożyce");
         c.lobby_tick();
         assert!(!c.lobby.busy);
+    }
+
+    #[test]
+    fn najlepszy_tryb_z_podobnych() {
+        let score = |label: &str| fits(&item("stone", label), "earth smp");
+        assert_eq!((score("§aEARTH SMP"), score("EARTH SMP 2"), score("SMP (Earth)"), score("BoxPvP")), (Some(4), Some(3), Some(2), None));
     }
 
     #[test]
@@ -273,6 +359,12 @@ mod tests {
         }
         // Hasla nie ma w dzienniku.
         assert_eq!(log(&c), ["/login ***", "/login ***"]);
+        // Konto premium nie loguje sie haslem, nawet gdy zostalo w ustawieniach.
+        let mut c = core(AccountCfg { password: "stare".into(), premium: true, ..Default::default() });
+        (c.ready, c.out_phase) = (true, Phase::Play);
+        c.lobby_message("Zaloguj się: /login <hasło>");
+        (0..50).for_each(|_| c.lobby_tick());
+        assert!(log(&c).is_empty() && c.password().is_empty());
     }
 
     #[test]

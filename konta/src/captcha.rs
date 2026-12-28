@@ -53,7 +53,8 @@ impl Core {
         self.captcha.clock += 1;
         // Mapy blisko postaci albo w rece, a rzeczy z farmy brak: tak wyglada pokoj z obrazkami.
         let in_hand = |s: &usize| self.state.inventory.get(*s).is_some_and(|i| items::name(i) == "filled_map");
-        let maps = self.cfg.farm.on && !self.has_farm_items() && (self.state.maps_near() || (36..46).any(|s| in_hand(&s)));
+        // Przedmiot do wyboru trybu to juz lobby, a tam mapy na scianach sa ozdoba.
+        let maps = self.cfg.farm.on && !self.has_farm_items() && self.selector().is_none() && (self.state.maps_near() || (36..46).any(|s| in_hand(&s)));
         self.captcha.maps = if maps { self.captcha.maps + 1 } else { 0 };
         let window = self.state.window.as_ref().is_some_and(|w| title(&normalize(&of(&w.title))));
         let now = window || self.captcha.clock < self.captcha.text_until || self.captcha.maps >= MAPS_AFTER;

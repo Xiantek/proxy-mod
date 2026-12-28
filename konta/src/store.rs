@@ -41,6 +41,8 @@ pub struct FarmCfg {
     pub merge: bool,
     pub pause_every: u32,
     pub pause_seconds: u32,
+    /// Np. /home farma: gdy konto po wejsciu albo smierci stoi gdzie indziej.
+    pub home_command: String,
 }
 
 impl Default for FarmCfg {
@@ -65,11 +67,17 @@ impl Default for FarmCfg {
             merge: true,
             pause_every: 0,
             pause_seconds: 0,
+            home_command: String::new(),
         }
     }
 }
 
 impl FarmCfg {
+    /// Ile lisci na sekunde powinno wychodzic przy tych ustawieniach: tyle samo krokow ma mod w grze.
+    pub fn leaves_per_second(&self) -> f64 {
+        20.0 / (self.delay * if self.turbo { 2 } else { 4 }) as f64
+    }
+
     pub fn fix(&mut self) {
         self.delay = self.delay.clamp(1, 40);
         self.hunger = self.hunger.clamp(1, 19);
@@ -78,7 +86,7 @@ impl FarmCfg {
         self.sell_retry = self.sell_retry.clamp(5, 600);
         self.pause_every = self.pause_every.min(100_000);
         self.pause_seconds = self.pause_seconds.min(3600);
-        for c in [&mut self.repair_command, &mut self.sell_command] {
+        for c in [&mut self.repair_command, &mut self.sell_command, &mut self.home_command] {
             *c = c.trim().chars().take(100).collect();
         }
     }

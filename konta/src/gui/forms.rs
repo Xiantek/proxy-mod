@@ -94,17 +94,20 @@ impl App {
             });
         });
         section(ui, "Wchodzenie na serwer", |ui| {
-            field(ui, "Hasło do /login", "Konto wpisze je samo, gdy serwer o to poprosi. Zostaw puste, jeśli serwer nie wymaga hasła.", |ui| {
-                ui.horizontal(|ui| {
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if button(ui, if self.show_password { "Ukryj" } else { "Pokaż" }, Look::Plain).clicked() {
-                            self.show_password = !self.show_password;
-                        }
-                        edit(ui, TextEdit::singleline(&mut self.draft.password).password(!self.show_password));
+            // Konto premium wpuszcza Microsoft, haslo jest tylko dla kont z samym nickiem.
+            if !self.draft.premium {
+                field(ui, "Hasło na serwerze", "Konto wpisze je samo w okienku „Logowanie” albo komendą /login. Zostaw puste, jeśli serwer nie wymaga hasła.", |ui| {
+                    ui.horizontal(|ui| {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if button(ui, if self.show_password { "Ukryj" } else { "Pokaż" }, Look::Plain).clicked() {
+                                self.show_password = !self.show_password;
+                            }
+                            edit(ui, TextEdit::singleline(&mut self.draft.password).password(!self.show_password));
+                        });
                     });
                 });
-            });
-            field(ui, "Tryb do wybrania w lobby", "Zostaw puste, jeśli serwer nie ma lobby z wyborem trybu.", |ui| drop(input(ui, &mut self.draft.mode, "np. EARTH SMP")));
+            }
+            field(ui, "Tryb do wybrania w lobby", "Nazwa z menu w lobby. Konto próbuje do skutku. Zostaw puste, jeśli serwer nie ma lobby.", |ui| drop(input(ui, &mut self.draft.mode, "np. EARTH SMP")));
             switch(ui, &mut self.draft.reconnect, "Wracaj na serwer po rozłączeniu");
             switch(ui, &mut self.draft.respawn, "Odradzaj się po śmierci");
         });
@@ -162,11 +165,19 @@ impl App {
                     Frame::new().fill(FIELD).corner_radius(10).inner_margin(Margin::symmetric(18, 10)).show(ui, |ui| {
                         ui.add(Label::new(bold(&code.code).size(26.0)).selectable(true));
                     });
-                    if button(ui, "Kopiuj kod i otwórz stronę", Look::Main).clicked() {
+                    let choose = button(ui, "Kopiuj kod i wybierz konto", Look::Main).clicked();
+                    let same = button(ui, "Użyj konta z przeglądarki", Look::Plain).clicked();
+                    if choose || same {
                         ui.copy_text(code.code.clone());
+                    }
+                    if choose && !konta::browser::open_private(&code.url) {
+                        self.toast("Nie znam Twojej przeglądarki. Otwórz w niej sam prywatne okno (incognito) i wejdź na microsoft.com/link", false);
+                    }
+                    if same {
                         ui.ctx().open_url(OpenUrl::new_tab(&code.url));
                     }
                 });
+                ui.add(Label::new(dim("„Wybierz konto” otwiera prywatne okno przeglądarki. Microsoft pyta w nim o e-mail, więc sam decydujesz, na które konto wchodzisz. Przed dodaniem następnego konta zamknij to okno.")).wrap());
                 ui.horizontal(|ui| {
                     ui.add(Spinner::new().size(18.0));
                     ui.label(RichText::new(format!("Czekam na logowanie na {}", code.url)).color(DIM));
@@ -200,6 +211,7 @@ impl App {
                 field(ui, "Odstęp między ruchami", "1 to najszybciej, 20 to jedna sekunda. Gdy serwer nie nadąża, zwiększ.", |ui| number(ui, &mut f.delay, 1..=40, ""));
                 field(ui, "Naprawa nożyc", "", |ui| choice(ui, &mut f.repair, &[(0, "Nie naprawiaj"), (1, "Komendą"), (2, "Rób nowe z żelaza")]));
                 when(ui, f.repair == 1, |ui| field(ui, "Komenda naprawy", "", |ui| drop(input(ui, &mut f.repair_command, "/repair"))));
+                field(ui, "Komenda powrotu na farmę", "Np. /home farma. Konto użyje jej, gdy po wejściu albo śmierci stoi gdzie indziej. Puste pole: bez komendy.", |ui| drop(input(ui, &mut f.home_command, "/home farma")));
                 switch(ui, &mut f.eat, "Jedz, gdy konto jest głodne (jedzenie w pasku)");
                 switch(ui, &mut f.sell_along, "Sprzedawaj jabłka w trakcie farmienia");
             });

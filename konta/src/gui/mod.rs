@@ -357,7 +357,7 @@ impl App {
             for a in &accounts {
                 let v = self.view(&a.id);
                 let (word, color) = state_word(&v);
-                let word = if v.detail.is_empty() { note(&v).unwrap_or(word) } else { word };
+                let word = if v.detail.is_empty() || v.status == Status::Online { note(&v).unwrap_or(word) } else { word };
                 let pace = self.pace(&a.id).map_or(String::new(), |p| format!("{}/h", stats::whole(p)));
                 if self.row(ui, Page::Account(a.id.clone()), &a.nick, word, Mark::Face(color), &pace) {
                     self.visit(Page::Account(a.id.clone()));
@@ -448,12 +448,13 @@ impl App {
             choice(ui, &mut self.tab, &[(Tab::Live, "Podgląd"), (Tab::Stats, "Statystyki"), (Tab::Farm, "Farma jabłek"), (Tab::Account, "Ustawienia")]);
         });
         ui.add_space(2.0);
-        match self.tab {
+        // Staly identyfikator: pojawienie sie komunikatu wyzej nie moze przerwac pisania w polu.
+        ui.scope_builder(UiBuilder::new().scope_id(Id::unique(("zakladka", id, self.tab as u8))), |ui| match self.tab {
             Tab::Live => self.live(ui, id, &cfg, &v),
             Tab::Stats => self.account_stats(ui, id),
             Tab::Farm => self.with_save(ui, |app, ui| app.farm_form(ui)),
             Tab::Account => self.with_save(ui, |app, ui| app.account_form(ui)),
-        }
+        });
     }
 
     fn main_buttons(&mut self, ui: &mut Ui, id: &str, v: &View) {
@@ -538,6 +539,10 @@ impl App {
                             }
                             ui.add(Label::new(format!("{pace}Od włączenia programu: {}", parts.join(", "))).truncate());
                         }
+                        if let Some(speed) = v.speed.filter(|_| cfg.farm.mode == FarmMode::Farma) {
+                            let (text, good) = speed_text(speed as f64 / 10.0, cfg.farm.leaves_per_second(), v.open);
+                            ui.add(Label::new(RichText::new(text).color(if good { GREEN } else { AMBER })).wrap());
+                        }
                     });
                 });
             });
@@ -610,9 +615,13 @@ impl App {
                 });
             });
         }
-        ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            ui.set_max_width(ui.available_width() - 12.0);
-            form(self, ui);
+        // Pasek zapisu pojawia sie po pierwszej literze. Bez stalego identyfikatora pole tracilo wtedy kursor.
+        let id = ui.scope_id().with("formularz");
+        ui.scope_builder(UiBuilder::new().scope_id(id), |ui| {
+            ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                ui.set_max_width(ui.available_width() - 12.0);
+                form(self, ui);
+            });
         });
     }
 
@@ -743,6 +752,17 @@ enum Mark {
     Art(&'static [&'static str; 8]),
     /// Twarz konta z kropka stanu.
     Face(Color32),
+}
+
+/// Czy ustawiona szybkosc naprawde dziala, sprawdzone po lisciach potwierdzonych przez serwer.
+fn speed_text(now: f64, set: f64, open: bool) -> (String, bool) {
+    let number = |n: f64| format!("{n:.1}").trim_end_matches(".0").replace('.', ",");
+    let (part, both) = (now / set, format!("Liście na sekundę: {} z {}. ", number(now), number(set)));
+    match part {
+        0.8..1.25 => (both + "Ustawiona szybkość działa", true),
+        _ if open => (both + "W grze jest inna szybkość niż w ustawieniach. Zamknij okno gry i otwórz je jeszcze raz", false),
+        _ => (both + "Serwer nie nadąża. Zwiększ odstęp między ruchami", false),
+    }
 }
 
 /// Co konto wlasnie robi albo dlaczego nie dziala.

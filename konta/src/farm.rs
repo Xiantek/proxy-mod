@@ -106,6 +106,8 @@ pub fn tick(core: &Rc<RefCell<Core>>, job: &mut Option<Job>) {
             next_restock: 0,
             repair_at: 0,
             repair_wait: REPAIR,
+            home_at: 0,
+            home_wait: 200,
             eat_at: 0,
             since_dump: 0,
             leaf_slot: 1,
@@ -181,6 +183,14 @@ impl Core {
         self.store.update(&self.cfg.id, |c| c.aim = Some(now));
     }
 
+    /// Czlowiek przeszedl na nowa farme: stare miejsce juz nie obowiazuje.
+    pub fn farm_moved_by_hand(&mut self) {
+        if self.cfg.aim.is_some() && self.has_farm_items() && self.farm_place().is_none() {
+            self.cfg.aim = None;
+            self.store.update(&self.cfg.id, |c| c.aim = None);
+        }
+    }
+
     /// Wraca do miejsca na liscie, gdy postac zostala odwrocona do skrzynki albo patrzy w powietrze.
     /// Serwer oddaje po wejsciu ostatni kierunek, takze ten na skrzynke.
     pub fn farm_look_back(&mut self) {
@@ -215,6 +225,8 @@ struct Farmer {
     repair_at: u64,
     /// Rosnie, gdy komenda naprawy nic nie daje.
     repair_wait: u64,
+    home_at: u64,
+    home_wait: u64,
     eat_at: u64,
     since_dump: u32,
     leaf_slot: usize,
@@ -309,6 +321,9 @@ impl Farmer {
                 self.note("Czekam na ekwipunek");
                 continue;
             }
+            if self.go_home().await {
+                continue;
+            }
             // Puste konto poza farma to zwykle lobby albo kolejka.
             let idle = !self.r().has_farm_items() && self.r().sum(is_iron).1 < 2 && self.r().farm_place().is_none();
             if idle {
@@ -336,6 +351,25 @@ impl Farmer {
                 }
             }
         }
+    }
+
+    /// Konto stoi gdzie indziej niz jego farma, np. na spawnie po smierci. Bez komendy powrotu zostaje, gdzie jest.
+    async fn go_home(&mut self) -> bool {
+        let command = self.cfg().home_command.trim_start_matches('/').to_owned();
+        let away = self.r().cfg.aim.is_some() && self.r().farm_place().is_none();
+        if command.is_empty() || !away {
+            self.home_wait = 200;
+            return false;
+        }
+        self.note("Wraca na farmę");
+        if self.clock() >= self.home_at {
+            self.c().say(&format!("/{command}"));
+            self.home_at = self.clock() + self.home_wait;
+            self.home_wait = (self.home_wait * 2).min(1200);
+        }
+        // Teleport zwykle wymaga stania w miejscu.
+        wait(10).await;
+        true
     }
 
     /// Postac patrzy na skrzynke. Gdy nie wiadomo, gdzie bylo miejsce na liscie, stoi ono o cwierc obrotu obok.

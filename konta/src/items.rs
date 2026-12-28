@@ -23,6 +23,12 @@ pub fn label(item: &Val) -> String {
     normalize(&custom.unwrap_or_else(|| info(item).map_or("", |i| &i.label).to_owned()))
 }
 
+/// Opis pod nazwa przedmiotu.
+pub fn lore(item: &Val) -> String {
+    let lines = component(item, "lore").map_or(&[][..], Val::list);
+    normalize(&lines.iter().map(of).collect::<Vec<_>>().join(" "))
+}
+
 pub fn is_leaves(item: &Val) -> bool {
     name(item).contains("leaves")
 }

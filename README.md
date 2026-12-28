@@ -40,13 +40,37 @@ Zmiana działa od następnego połączenia z serwerem.
 
 ## Konta Minecraft (osobna aplikacja)
 
-W folderze [`konta/`](konta) jest osobny program na Windows: kilka kont 1.21.11 naraz bez okna gry, każde z własnym
-proxy albo bez, z farmą jabłek według zasad moda Apple Bot (bkubiakdev, MIT). Konto można w każdej chwili otworzyć jako
-zwykłego Minecrafta, a po zamknięciu okna gra dalej w tle. Instrukcja: [`konta/windows/CZYTAJ.txt`](konta/windows/CZYTAJ.txt).
+Program na Windows, w którym gra naraz dowolnie dużo kont 1.21.11 bez okna gry. Każde konto może mieć własne proxy
+albo żadnego, może być non-premium (sam nick) albo premium (logowanie Microsoft). Konto można w każdej chwili otworzyć
+jako zwykłego Minecrafta, a po zamknięciu okna gra dalej w tle. Ma wbudowaną farmę jabłek według zasad moda Apple Bot
+4.2 (autor: bkubiakdev, licencja MIT).
+
+### Uruchomienie
+
+1. Pobierz [`Konta.exe`](download/Konta.exe) i kliknij go dwa razy. Nic się nie instaluje. Gdy Windows ostrzega przed
+   nieznanym programem: **Więcej informacji**, potem **Uruchom mimo to**.
+2. **Dodaj konto**: wybierz non-premium albo premium, wpisz serwer i ewentualnie proxy.
+3. **Uruchom**. Żeby grać samemu, raz zapamiętaj swoją grę na stronie **Okno Minecrafta**, a potem przy koncie klikaj
+   **Otwórz w Minecrafcie**.
+
+Farma jabłek: otwórz konto, weź nożyce do slotu 1, jedzenie do slotu 2, liście do pozostałych, wyceluj w miejsce na
+liście i zamknij okno gry. Potem włącz **Farmę jabłek**. Skrzynki stoją po lewej i po prawej na wysokości celownika.
+
+### Co warto wiedzieć
+
+- Gdy proxy nie działa, konto się nie łączy. Nigdy nie wchodzi wtedy ze zwykłym IP.
+- Konto premium loguje się i zgłasza wejście na serwer przez swoje proxy, więc działa też na serwerach
+  z `prevent-proxy-connections=true`, o ile proxy ma jedno stałe IP.
+- Wiadomości na czacie nie są podpisane. Serwer z `enforce-secure-profile=true` może je odrzucać, komendy działają.
+- Hasła, proxy i klucze logowania są w `%APPDATA%\Konta Minecraft\konta.json`, zaszyfrowane przez Windows.
+- Serwer może zakazywać kilku kont albo botów i za to banować. Sprawdź regulamin.
+
+### Budowanie
 
 ```
 cd konta
-npm ci
-npm test
-npm run build    # dist/Konta-Minecraft.zip
+cargo test
+cargo build --release    # target/release/Konta
 ```
+
+Wersja na Windows z Linuksa: `cargo build --release --target x86_64-pc-windows-gnu` (potrzebny `mingw-w64`).

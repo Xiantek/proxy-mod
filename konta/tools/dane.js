@@ -1,0 +1,49 @@
+'use strict'
+// Robi data/gra.json.gz: opis pakietow, bloki, przedmioty i teksty tylko dla 1.21.11.
+// Uzycie: npm i minecraft-data@3.120.0 prismarine-registry prismarine-block && node tools/dane.js
+const fs = require('fs')
+const path = require('path')
+const zlib = require('zlib')
+const V = '1.21.11'
+const mc = require('minecraft-data')(V)
+const Block = require('prismarine-block')(require('prismarine-registry')(V))
+
+const WATERLIKE = new Set(['seagrass', 'tall_seagrass', 'kelp', 'kelp_plant', 'bubble_column'])
+const shapes = []
+const shapeIds = new Map()
+const names = mc.blocksArray.map(b => b.name)
+const total = Math.max(...mc.blocksArray.map(b => b.maxStateId)) + 1
+const block = Array(total).fill(0)
+const shape = Array(total).fill(0)
+const water = Array(total).fill(-1) // glebokosc wody 0-7, 8 = spadajaca, -1 = brak
+const solid = Array(total).fill(0)
+const down = []
+mc.blocksArray.forEach((info, index) => {
+  for (let id = info.minStateId; id <= info.maxStateId; id++) {
+    const b = Block.fromStateId(id, 0)
+    block[id] = index
+    const key = JSON.stringify(b.shapes)
+    if (!shapeIds.has(key)) { shapeIds.set(key, shapes.length); shapes.push(b.shapes) }
+    shape[id] = shapeIds.get(key)
+    solid[id] = b.boundingBox === 'empty' ? 0 : 1
+    if (info.name === 'water') water[id] = b.metadata >= 8 ? 8 : b.metadata
+    else if (WATERLIKE.has(info.name) || b.isWaterlogged) water[id] = 0
+    if (info.name === 'bubble_column' && !b.metadata) down.push(id)
+  }
+})
+const states = {}
+for (const s of ['handshaking', 'status', 'login', 'configuration', 'play']) states[s] = mc.protocol[s]
+const out = {
+  version: V,
+  protocol: mc.version.version,
+  types: mc.protocol.types,
+  states,
+  blocks: { names, defaults: mc.blocksArray.map(b => b.defaultState), block, shape, water, solid, shapes, down },
+  items: mc.itemsArray.map(i => [i.id, i.name, i.displayName, i.maxDurability || 0]),
+  foods: mc.foodsArray.map(f => f.id),
+  effects: Object.fromEntries(mc.effectsArray.map(e => [e.name, e.id])),
+  language: mc.language
+}
+const file = path.join(__dirname, '..', 'data', 'gra.json.gz')
+fs.writeFileSync(file, zlib.gzipSync(JSON.stringify(out), { level: 9 }))
+console.log(file, fs.statSync(file).size, 'stany blokow', total, 'ksztalty', shapes.length)

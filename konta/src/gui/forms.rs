@@ -1,0 +1,258 @@
+//! Formularze: nowe konto, ustawienia konta i farmy, okno Minecrafta.
+use eframe::egui::*;
+use konta::net;
+use konta::store::FarmMode;
+
+use super::theme::*;
+use super::{App, Ask, Done, Login, Page};
+
+fn number(ui: &mut Ui, value: &mut u32, range: std::ops::RangeInclusive<u32>, suffix: &str) {
+    ui.add(DragValue::new(value).range(range).suffix(suffix).speed(0.3));
+}
+
+/// Pole, ktore cos znaczy tylko przy wlaczonej opcji.
+fn when(ui: &mut Ui, on: bool, content: impl FnOnce(&mut Ui)) {
+    if on {
+        ui.indent("dalej", content);
+        ui.add_space(4.0);
+    }
+}
+
+fn section(ui: &mut Ui, title: &str, content: impl FnOnce(&mut Ui)) {
+    card().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(bold(title).size(16.0));
+        ui.add_space(4.0);
+        content(ui);
+    });
+    ui.add_space(4.0);
+}
+
+impl App {
+    pub fn new_account(&mut self, ui: &mut Ui) {
+        ui.heading("Nowe konto");
+        ui.label(RichText::new("Możesz dodać tyle kont, ile chcesz.").color(DIM));
+        ui.add_space(6.0);
+        self.with_save(ui, |app, ui| app.account_form(ui));
+    }
+
+    pub fn account_form(&mut self, ui: &mut Ui) {
+        section(ui, "Konto", |ui| {
+            let mut premium = self.draft.premium;
+            choice(ui, &mut premium, &[(false, "Non-premium (sam nick)"), (true, "Premium (Microsoft)")]);
+            if premium != self.draft.premium {
+                self.draft.premium = premium;
+                self.stop_login();
+            }
+            ui.add_space(6.0);
+            if premium {
+                self.microsoft(ui);
+            } else {
+                field(ui, "Nick", "", |ui| drop(input(ui, &mut self.draft.nick, "np. Jablkowy123")));
+            }
+            field(ui, "Serwer", "", |ui| drop(input(ui, &mut self.draft.server, "serwer.pl")));
+        });
+        section(ui, "Proxy", |ui| {
+            field(ui, "Proxy tego konta", "Puste pole: konto łączy się bez proxy, z Twoim zwykłym IP.", |ui| {
+                if input(ui, &mut self.draft.proxy, "ip:port:login:hasło").changed() {
+                    self.proxy = None;
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                let on = !self.draft.proxy.trim().is_empty();
+                if ui.add_enabled_ui(on, |ui| button(ui, "Sprawdź proxy", Look::Plain)).inner.clicked() {
+                    let proxy = self.draft.proxy.clone();
+                    self.proxy = Some(Err("Sprawdzam…".into()));
+                    self.background(ui.ctx(), move |_| {
+                        Done::Proxy(net::test_proxy(&proxy).map(|(ip, ms)| format!("Działa. Serwer zobaczy IP {ip} ({ms} ms)")).map_err(|e| e.msg))
+                    });
+                }
+                match &self.proxy {
+                    Some(Ok(t)) => drop(ui.label(RichText::new(t).color(GREEN))),
+                    Some(Err(t)) => drop(ui.label(RichText::new(t).color(AMBER))),
+                    None => {}
+                }
+            });
+        });
+        section(ui, "Wchodzenie na serwer", |ui| {
+            field(ui, "Hasło do /login", "Konto wpisze je samo, gdy serwer o to poprosi. Zostaw puste, jeśli serwer nie wymaga hasła.", |ui| {
+                ui.horizontal(|ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if button(ui, if self.show_password { "Ukryj" } else { "Pokaż" }, Look::Plain).clicked() {
+                            self.show_password = !self.show_password;
+                        }
+                        ui.add(TextEdit::singleline(&mut self.draft.password).password(!self.show_password).desired_width(f32::INFINITY).margin(Margin::symmetric(11, 9)));
+                    });
+                });
+            });
+            field(ui, "Tryb do wybrania w lobby", "Zostaw puste, jeśli serwer nie ma lobby z wyborem trybu.", |ui| drop(input(ui, &mut self.draft.mode, "np. EARTH SMP")));
+            switch(ui, &mut self.draft.reconnect, "Wracaj na serwer po rozłączeniu");
+            switch(ui, &mut self.draft.respawn, "Odradzaj się po śmierci");
+        });
+        if self.page != Page::New {
+            section(ui, "Inne", |ui| {
+                let address = format!("127.0.0.1:{}", self.base.port);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Adres tego konta w Minecrafcie:");
+                    ui.label(bold(&address));
+                    if button(ui, "Kopiuj", Look::Plain).clicked() {
+                        ui.copy_text(address.clone());
+                        self.toast("Skopiowano adres", true);
+                    }
+                });
+                ui.add(Label::new(dim("Gdyby przycisk „Otwórz w Minecrafcie” nie działał z Twoim launcherem, włącz grę normalnie i wejdź na ten adres przez „Bezpośrednie połączenie”.")).wrap());
+                ui.add_space(8.0);
+                if button(ui, "Usuń konto", Look::Danger).clicked() {
+                    self.ask = Some(Ask::Delete(self.base.id.clone()));
+                }
+            });
+        }
+    }
+
+    fn microsoft(&mut self, ui: &mut Ui) {
+        let mut start = false;
+        match &self.login {
+            None if self.draft.token.is_empty() => {
+                ui.add(Label::new(RichText::new("Zalogujesz się na stronie Microsoft w przeglądarce. Aplikacja nie widzi Twojego hasła.").color(DIM)).wrap());
+                ui.add(Label::new(dim("Jeśli to konto ma mieć proxy, wpisz je niżej przed logowaniem.")).wrap());
+                start = button(ui, "Zaloguj przez Microsoft", Look::Main).clicked();
+            }
+            None => {
+                ui.horizontal(|ui| {
+                    let (rect, _) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::hover());
+                    face(ui, rect, &self.draft.nick);
+                    ui.label(RichText::new("Zalogowano jako").color(DIM));
+                    ui.label(bold(&self.draft.nick));
+                    start = button(ui, "Zaloguj ponownie", Look::Plain).clicked();
+                });
+            }
+            Some(Login::Asking) => {
+                ui.horizontal(|ui| {
+                    ui.add(Spinner::new().size(18.0));
+                    ui.label("Łączę z Microsoft…");
+                });
+            }
+            Some(Login::Failed(why)) => {
+                ui.add(Label::new(RichText::new(why).color(RED)).wrap());
+                start = button(ui, "Spróbuj jeszcze raz", Look::Main).clicked();
+            }
+            Some(Login::Code(code)) => {
+                let code = code.clone();
+                ui.label("Wpisz ten kod na stronie Microsoft:");
+                ui.horizontal(|ui| {
+                    Frame::new().fill(FIELD).corner_radius(10).inner_margin(Margin::symmetric(18, 10)).show(ui, |ui| {
+                        ui.add(Label::new(bold(&code.code).size(26.0)).selectable(true));
+                    });
+                    if button(ui, "Kopiuj kod i otwórz stronę", Look::Main).clicked() {
+                        ui.copy_text(code.code.clone());
+                        ui.ctx().open_url(OpenUrl::new_tab(&code.url));
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.add(Spinner::new().size(18.0));
+                    ui.label(RichText::new(format!("Czekam na logowanie na {}", code.url)).color(DIM));
+                    if button(ui, "Anuluj", Look::Plain).clicked() {
+                        self.stop_login();
+                    }
+                });
+                ui.add(Label::new(dim("Microsoft pokaże nazwę „Minecraft for Nintendo Switch”. Tak ma być: to zwykłe logowanie Minecrafta kodem.")).wrap());
+            }
+        }
+        ui.add_space(6.0);
+        if start {
+            self.start_login(ui.ctx());
+        }
+    }
+
+    pub fn farm_form(&mut self, ui: &mut Ui) {
+        let f = &mut self.draft.farm;
+        section(ui, "Co robi konto", |ui| {
+            choice(ui, &mut f.mode, &[(FarmMode::Farma, "Farmi jabłka"), (FarmMode::Sprzedaz, "Sprzedaje jabłka ze skrzynki")]);
+            let how = if f.mode == FarmMode::Farma {
+                "Otwórz konto w Minecrafcie, stań na farmie, wyceluj w miejsce na liście i zamknij okno. W pasku: slot 1 nożyce, slot 2 jedzenie, dalej liście."
+            } else {
+                "Otwórz konto w Minecrafcie, wyceluj w skrzynkę z jabłkami i zamknij okno. Konto bierze pełne staki i wystawia je komendą."
+            };
+            ui.add(Label::new(RichText::new(how).color(DIM)).wrap());
+        });
+        if f.mode == FarmMode::Farma {
+            section(ui, "Farmienie", |ui| {
+                field(ui, "Szybkość", "", |ui| choice(ui, &mut f.turbo, &[(true, "Szybko (turbo)"), (false, "Spokojnie")]));
+                field(ui, "Odstęp między ruchami", "1 to najszybciej, 20 to jedna sekunda. Gdy serwer nie nadąża, zwiększ.", |ui| number(ui, &mut f.delay, 1..=40, ""));
+                field(ui, "Naprawa nożyc", "", |ui| choice(ui, &mut f.repair, &[(0, "Nie naprawiaj"), (1, "Komendą"), (2, "Rób nowe z żelaza")]));
+                when(ui, f.repair == 1, |ui| field(ui, "Komenda naprawy", "", |ui| drop(input(ui, &mut f.repair_command, "/repair"))));
+                switch(ui, &mut f.eat, "Jedz, gdy konto jest głodne (jedzenie w pasku)");
+                switch(ui, &mut f.auto_stop, "Zatrzymaj farmę, gdy skończą się nożyce albo liście");
+                switch(ui, &mut f.sell_along, "Sprzedawaj jabłka w trakcie farmienia");
+            });
+            section(ui, "Skrzynki obok konta", |ui| {
+                switch(ui, &mut f.restock, "Bierz liście ze skrzynki");
+                switch(ui, &mut f.dump, "Odkładaj jabłka do skrzynki");
+                when(ui, f.dump, |ui| field(ui, "Odkładaj co tyle liści", "", |ui| number(ui, &mut f.dump_cycles, 10..=100_000, "")));
+                if f.dump || f.restock {
+                    field(ui, "Skrzynka na jabłka", "Skrzynka z liśćmi stoi po drugiej stronie.", |ui| choice(ui, &mut f.apples_right, &[(true, "Po prawej"), (false, "Po lewej")]));
+                }
+            });
+            section(ui, "Przerwy", |ui| {
+                field(ui, "Przerwa co tyle liści", "0 oznacza bez przerw.", |ui| number(ui, &mut f.pause_every, 0..=100_000, ""));
+                when(ui, f.pause_every > 0, |ui| field(ui, "Długość przerwy", "", |ui| number(ui, &mut f.pause_seconds, 0..=3600, " s")));
+            });
+        }
+        if f.mode == FarmMode::Sprzedaz || f.sell_along {
+            section(ui, "Sprzedaż", |ui| {
+                field(ui, "Komenda sprzedaży pełnego staka (64)", "Wpisz ją dokładnie tak, jak na swoim serwerze.", |ui| drop(input(ui, &mut f.sell_command, "/ah wystaw 4500")));
+                switch(ui, &mut f.sell_on_sale, "Gdy rynek jest pełny, czekaj aż ktoś kupi");
+                when(ui, !f.sell_on_sale, |ui| field(ui, "Próbuj ponownie co", "", |ui| number(ui, &mut f.sell_retry, 5..=600, " s")));
+                if f.mode == FarmMode::Sprzedaz {
+                    switch(ui, &mut f.merge, "Łącz niepełne staki ze skrzynki");
+                }
+            });
+        }
+        let id = self.base.id.clone();
+        if self.m.store.data().accounts.len() > 1 && self.draft == self.base && button(ui, "Skopiuj te ustawienia farmy na pozostałe konta", Look::Plain).clicked() {
+            self.m.copy_farm(&id);
+            self.toast("Skopiowano na pozostałe konta", true);
+        }
+    }
+
+    pub fn game(&mut self, ui: &mut Ui) {
+        let data = self.m.store.data();
+        ui.heading("Okno Minecrafta");
+        ui.add(Label::new(RichText::new("Konta grają w tle bez okna. Tu ustawiasz, jak ma się otwierać normalne okno gry, gdy chcesz pograć samemu.").color(DIM)).wrap());
+        ui.add_space(6.0);
+        section(ui, if data.game.is_some() { "Gra jest zapamiętana" } else { "Zapamiętaj swoją grę (tylko raz)" }, |ui| {
+            if let Some(g) = &data.game {
+                let version = if g.version.is_empty() { "Minecraft" } else { &g.version };
+                ui.label(RichText::new(version).color(GREEN));
+                if let Some(d) = &g.dir {
+                    ui.add(Label::new(dim(d)).truncate());
+                }
+                ui.add(Label::new(RichText::new("Zapamiętaj ponownie, gdy zmienisz mody albo wersję w launcherze.").color(DIM)).wrap());
+            } else {
+                for step in ["1.  Włącz Minecrafta 1.21.11 w swoim launcherze, tak jak zawsze.", "2.  Poczekaj na ekran główny i wróć tutaj.", "3.  Kliknij przycisk. Potem możesz zamknąć grę."] {
+                    ui.add(Label::new(step).wrap());
+                }
+            }
+            ui.add_space(4.0);
+            if button(ui, "Zapamiętaj włączoną grę", if data.game.is_some() { Look::Plain } else { Look::Main }).clicked() {
+                self.background(ui.ctx(), |m| match m.capture() {
+                    Ok(()) => Done::Toast("Zapamiętano. Teraz przy koncie działa „Otwórz w Minecrafcie”".into(), true),
+                    Err(e) => Done::Toast(e, false),
+                });
+            }
+        });
+        section(ui, "Pamięć RAM", |ui| {
+            let most = ((self.total >> 30) as f32).max(2.0);
+            let mut gb = data.ram as f32 / 1024.0;
+            field(ui, "Dla okna Minecrafta", "2 GB zwykle wystarczy. Daj więcej, jeśli masz dużo modów.", |ui| {
+                ui.spacing_mut().slider_width = (ui.available_width() - 110.0).min(420.0);
+                let s = Slider::new(&mut gb, 2.0..=most.max(2.5)).step_by(0.5).trailing_fill(true).custom_formatter(|v, _| format!("{v:.1} GB").replace(".0", "").replace('.', ","));
+                if ui.add(s).changed() {
+                    self.m.store.change(|d| d.ram = (gb * 1024.0) as u32);
+                }
+            });
+            let used = format!("Konta w tle nie mają limitu pamięci i biorą tylko tyle, ile potrzebują. Cała ta aplikacja zajmuje teraz {} MB z {} GB laptopa.", self.memory >> 20, (self.total as f64 / (1u64 << 30) as f64).round());
+            ui.add(Label::new(RichText::new(used).color(DIM)).wrap());
+        });
+    }
+}

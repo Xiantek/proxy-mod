@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use konta::manager::{pack_door, show_running};
 use konta::store::Store;
+use konta::update;
 
 fn data_dir() -> PathBuf {
     if let Some(d) = std::env::var_os("KONTA_DANE") {
@@ -21,7 +22,18 @@ fn run() -> Result<(), String> {
     if let Ok(base) = std::env::var("KONTA_ZASTEPCZE") {
         let _ = konta::engine::REROUTE.set(Box::new(move |url: &str| format!("{base}/{}", url.replace("://", "/"))));
     }
-    let Some(door) = pack_door() else {
+    let mut args = std::env::args().skip(1);
+    let resume: Option<Vec<String>> = (args.next().as_deref() == Some(update::FLAG)).then(|| args.collect());
+    let mut door = pack_door();
+    // Stara wersja moze sie jeszcze zamykac.
+    for _ in 0..if resume.is_some() { 100 } else { 0 } {
+        if door.is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        door = pack_door();
+    }
+    let Some(door) = door else {
         // Program juz dziala: pokazujemy tamto okno zamiast otwierac drugie.
         if show_running() {
             return Ok(());
@@ -41,7 +53,7 @@ fn run() -> Result<(), String> {
         centered: true,
         ..Default::default()
     };
-    eframe::run_native("konta-minecraft", options, Box::new(|cc| Ok(Box::new(gui::start(cc, store, door))))).map_err(|e| format!("Nie udało się otworzyć okna: {e}"))
+    eframe::run_native("konta-minecraft", options, Box::new(|cc| Ok(Box::new(gui::start(cc, store, door, resume))))).map_err(|e| format!("Nie udało się otworzyć okna: {e}"))
 }
 
 fn main() {

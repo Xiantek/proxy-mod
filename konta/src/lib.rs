@@ -3,6 +3,7 @@ pub mod nbt;
 #[macro_use]
 pub mod proto;
 pub mod text;
+pub mod update;
 pub mod auth;
 pub mod browser;
 pub mod conn;
@@ -11,6 +12,7 @@ pub mod captcha;
 pub mod history;
 pub mod items;
 pub mod physics;
+pub mod shortcut;
 pub mod speed;
 pub mod state;
 pub mod world;

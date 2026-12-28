@@ -1,10 +1,10 @@
 //! Formularze: nowe konto, ustawienia konta i farmy, okno Minecrafta.
 use eframe::egui::*;
-use konta::net;
 use konta::store::FarmMode;
+use konta::{net, shortcut, update};
 
 use super::theme::*;
-use super::{App, Ask, Check, Done, Login, Page};
+use super::{App, Ask, Check, Done, Login, Page, Update};
 
 fn number(ui: &mut Ui, value: &mut u32, range: std::ops::RangeInclusive<u32>, suffix: &str) {
     ui.add(DragValue::new(value).range(range).suffix(suffix).speed(0.3));
@@ -254,8 +254,8 @@ impl App {
 
     pub fn game(&mut self, ui: &mut Ui) {
         let data = self.m.store.data();
-        ui.heading("Okno Minecrafta");
-        ui.add(Label::new(RichText::new("Konta grają w tle bez okna. Tu ustawiasz, jak ma się otwierać normalne okno gry, gdy chcesz pograć samemu.").color(DIM)).wrap());
+        ui.heading("Ustawienia programu");
+        ui.add(Label::new(RichText::new("Konta grają w tle bez okna. Tu ustawiasz normalne okno gry, gdy chcesz pograć samemu, i sam program.").color(DIM)).wrap());
         ui.add_space(6.0);
         section(ui, if data.game.is_some() { "Gra jest zapamiętana" } else { "Zapamiętaj swoją grę (tylko raz)" }, |ui| {
             if let Some(g) = &data.game {
@@ -290,6 +290,43 @@ impl App {
             });
             let used = format!("Konta w tle nie mają limitu pamięci i biorą tylko tyle, ile potrzebują. Cała ta aplikacja zajmuje teraz {} MB z {} GB laptopa.", self.memory >> 20, (self.total as f64 / (1u64 << 30) as f64).round());
             ui.add(Label::new(RichText::new(used).color(DIM)).wrap());
+        });
+        section(ui, "Program", |ui| {
+            ui.label(format!("Wersja {}", update::VERSION));
+            let (text, color) = match &self.update {
+                Update::Off => ("Program nie sprawdza nowych wersji".to_owned(), DIM),
+                Update::Busy => ("Sprawdzam, czy jest nowa wersja…".to_owned(), DIM),
+                Update::Newest => ("To jest najnowsza wersja".to_owned(), GREEN),
+                Update::Ready(v) => (format!("Wersja {v} jest pobrana. Włączy się po ponownym uruchomieniu programu"), GREEN),
+                Update::Failed(e) => (e.clone(), AMBER),
+            };
+            ui.add(Label::new(RichText::new(text).color(color)).wrap());
+            let mut on = data.updates;
+            if switch(ui, &mut on, "Aktualizuj program automatycznie").changed() {
+                self.m.store.change(|d| d.updates = on);
+                if on {
+                    self.check_update(ui.ctx());
+                }
+            }
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                if let Update::Ready(_) = self.update {
+                    if button(ui, "Uruchom nową wersję", Look::Main).clicked() {
+                        self.ask_restart(ui.ctx());
+                    }
+                } else if button(ui, "Sprawdź teraz", Look::Plain).clicked() {
+                    self.check_update(ui.ctx());
+                }
+                if button(ui, "Dodaj skrót na pulpicie", Look::Plain).clicked() {
+                    match shortcut::create(&self.exe) {
+                        Ok(()) => {
+                            self.m.store.change(|d| d.shortcut = self.exe.to_string_lossy().into_owned());
+                            self.toast("Skrót jest na pulpicie", true);
+                        }
+                        Err(e) => self.toast(e, false),
+                    }
+                }
+            });
         });
     }
 }

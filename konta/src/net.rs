@@ -505,9 +505,9 @@ impl Reply {
         self.head.lines().skip(1).find_map(|l| l.split_once(':').filter(|(k, _)| k.eq_ignore_ascii_case(name))).map(|(_, v)| v.trim())
     }
 
-    /// Cala tresc, do 16 MB.
+    /// Cala tresc, do 64 MB: miesci sie w tym takze nowa wersja programu.
     pub fn body(mut self) -> Net<Vec<u8>> {
-        const MAX: u64 = 1 << 24;
+        const MAX: u64 = 1 << 26;
         let broken = |e: std::io::Error| Fail::new(format!("Błąd pobierania: {}", why(&e)));
         let mut out = Vec::new();
         if self.header("transfer-encoding").is_some_and(|v| v.eq_ignore_ascii_case("chunked")) {

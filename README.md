@@ -50,7 +50,7 @@ jako zwykłego Minecrafta, a po zamknięciu okna gra dalej w tle. Ma wbudowaną 
 1. Pobierz [`Konta.exe`](download/Konta.exe) i kliknij go dwa razy. Nic się nie instaluje. Gdy Windows ostrzega przed
    nieznanym programem: **Więcej informacji**, potem **Uruchom mimo to**.
 2. **Dodaj konto**: wybierz non-premium albo premium, wpisz serwer i ewentualnie proxy.
-3. **Uruchom**. Żeby grać samemu, raz zapamiętaj swoją grę na stronie **Okno Minecrafta**, a potem przy koncie klikaj
+3. **Uruchom**. Żeby grać samemu, raz zapamiętaj swoją grę w **Ustawieniach programu**, a potem przy koncie klikaj
    **Otwórz w Minecrafcie**.
 
 Farma jabłek: otwórz konto, weź nożyce do slotu 1, jedzenie do slotu 2, liście do pozostałych, wyceluj w miejsce na
@@ -71,6 +71,10 @@ zamknięciu programu, w `%APPDATA%\Konta Minecraft\statystyki.json`.
 
 - Gdy serwer pokaże captchę, konto dostaje pomarańczową kropkę i napis **Wymagana captcha**, a farma czeka. Program jej nie
   rozwiązuje: kliknij **Otwórz w Minecrafcie** i przejdź ją, a po zamknięciu gry konto wróci do pracy.
+- Program sam szuka nowej wersji: przy włączeniu i co godzinę. Pobraną uruchamia od razu, jeśli żadne konto nie działa,
+  a w innym razie pokazuje przycisk **Uruchom nową wersję**. Można to wyłączyć w **Ustawieniach programu**.
+- Przy pierwszym uruchomieniu na pulpicie pojawia się skrót. Gdy przeniesiesz `Konta.exe`, uruchom go raz z nowego
+  miejsca, a skrót sam się poprawi.
 - Gdy proxy nie działa, konto się nie łączy. Nigdy nie wchodzi wtedy ze zwykłym IP.
 - **Hasło na serwerze** (tylko non-premium): konto samo wpisuje je w okienku „Logowanie” albo komendą `/login`.
 - **Tryb do wybrania w lobby**: konto próbuje do skutku, także po wyrzuceniu do lobby.
@@ -93,3 +97,6 @@ cargo build --release    # target/release/Konta
 ```
 
 Wersja na Windows z Linuksa: `cargo build --release --target x86_64-pc-windows-gnu` (potrzebny `mingw-w64`).
+
+Wydanie nowej wersji: zmień numer w `Cargo.toml` i uruchom `tools/wydanie.sh`. Skrypt kładzie w `download/` program i
+`wersja.json`. Programy użytkowników czytają oba pliki z domyślnej gałęzi, więc repozytorium musi być publiczne.

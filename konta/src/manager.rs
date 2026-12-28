@@ -128,8 +128,13 @@ impl Manager {
     }
 
     pub fn start_all(&self) {
+        self.start_these(|_| true);
+    }
+
+    /// Wlacza konta po kolei, z odstepem.
+    pub fn start_these(&self, wanted: impl Fn(&str) -> bool) {
         let mut queue = self.queue.lock().unwrap();
-        for a in self.store.data().accounts {
+        for a in self.store.data().accounts.into_iter().filter(|a| wanted(&a.id)) {
             if let Some(h) = self.get(&a.id)
                 && h.view().status == Status::Stopped
                 && !queue.contains(&a.id)
@@ -155,7 +160,11 @@ impl Manager {
     }
 
     pub fn running(&self) -> usize {
-        self.accounts.lock().unwrap().iter().filter(|(_, h)| h.view().status != Status::Stopped).count()
+        self.running_ids().len()
+    }
+
+    pub fn running_ids(&self) -> Vec<String> {
+        self.accounts.lock().unwrap().iter().filter(|(_, h)| h.view().status != Status::Stopped).map(|(id, _)| id.clone()).collect()
     }
 
     pub fn farm(&self, id: &str, on: bool) {
@@ -198,7 +207,7 @@ impl Manager {
             return Err("Najpierw uruchom konto i poczekaj, aż będzie na serwerze".into());
         }
         let data = self.store.data();
-        let game = data.game.ok_or("Najpierw zapamiętaj grę na stronie Minecraft")?;
+        let game = data.game.ok_or("Najpierw zapamiętaj grę w Ustawieniach programu")?;
         launch::apple_bot(&game, &cfg.farm);
         launch::open(&game, cfg.port, data.ram)
     }

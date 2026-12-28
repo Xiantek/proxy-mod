@@ -4,6 +4,7 @@ mod pixels;
 mod stats;
 mod theme;
 
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
@@ -13,8 +14,8 @@ use eframe::egui::*;
 use konta::auth;
 use konta::engine::{Cmd, Kind, Status, View};
 use konta::manager::Manager;
-use konta::net;
 use konta::store::{AccountCfg, FarmMode, Store};
+use konta::{net, shortcut, update};
 
 use pixels::*;
 use stats::Shown;
@@ -47,6 +48,16 @@ enum Done {
     Code(u64, auth::Code),
     Login(u64, Result<(String, String), String>),
     Memory(u64),
+    Update(Update),
+}
+
+/// Szukanie nowej wersji programu.
+enum Update {
+    Off,
+    Busy,
+    Newest,
+    Ready(String),
+    Failed(String),
 }
 
 enum Login {
@@ -64,6 +75,8 @@ enum Check {
 enum Ask {
     Delete(String),
     Close,
+    /// Uruchomienie pobranej wersji, gdy konta graja albo cos jest niezapisane.
+    Restart,
     /// Wyjscie z formularza, w ktorym sa niezapisane zmiany.
     Leave(Page),
 }
@@ -101,11 +114,20 @@ pub struct App {
     awake: bool,
     /// Konta, o ktorych captchy juz dalismy znac.
     captcha: Vec<String>,
+    exe: PathBuf,
+    update: Update,
+    checked: Instant,
+    /// Zaraz po wlaczeniu programu nowa wersja moze uruchomic sie bez pytania.
+    fresh: Option<Instant>,
+    /// Po zamknieciu wlacza sie nowa wersja.
+    restart: bool,
+    /// Konta grajace w chwili aktualizacji.
+    resume: Vec<String>,
     tx: Sender<Done>,
     rx: Receiver<Done>,
 }
 
-pub fn start(cc: &eframe::CreationContext, store: Arc<Store>, door: std::net::TcpListener) -> App {
+pub fn start(cc: &eframe::CreationContext, store: Arc<Store>, door: std::net::TcpListener, resume: Option<Vec<String>>) -> App {
     theme::setup(&cc.egui_ctx);
     let (tx, rx) = channel();
     let total = memory_total();
@@ -117,7 +139,13 @@ pub fn start(cc: &eframe::CreationContext, store: Arc<Store>, door: std::net::Tc
             std::thread::sleep(Duration::from_secs(5));
         }
     });
-    let notice = store.notice.clone();
+    let notice = store.notice.clone().or_else(|| resume.as_ref().map(|_| format!("Program działa już w wersji {}", update::VERSION)));
+    let exe = std::env::current_exe().unwrap_or_default();
+    let (keep, path) = (store.clone(), exe.clone());
+    std::thread::spawn(move || {
+        shortcut::keep(&keep, &path);
+        update::clean(&path);
+    });
     let (a, b) = (cc.egui_ctx.clone(), cc.egui_ctx.clone());
     let show = move || {
         b.send_viewport_cmd(ViewportCommand::Minimized(false));
@@ -148,11 +176,24 @@ pub fn start(cc: &eframe::CreationContext, store: Arc<Store>, door: std::net::Tc
         total,
         awake: false,
         captcha: Vec::new(),
+        exe,
+        update: Update::Off,
+        checked: Instant::now(),
+        // Tuz po aktualizacji program nie uruchamia sie sam jeszcze raz.
+        fresh: resume.is_none().then(Instant::now),
+        restart: false,
+        resume: Vec::new(),
         tx,
         rx,
     };
     if !app.m.store.data().accounts.is_empty() {
         app.go(Page::Stats);
+    }
+    if let Some(ids) = resume {
+        app.m.start_these(|id| ids.iter().any(|i| i == id));
+    }
+    if app.m.store.data().updates {
+        app.check_update(&cc.egui_ctx);
     }
     app
 }
@@ -231,6 +272,7 @@ impl App {
                     Err(e) => self.login = Some(Login::Failed(e)),
                 },
                 Done::Memory(b) => self.memory = b,
+                Done::Update(u) => self.update = u,
                 _ => {}
             }
         }
@@ -255,6 +297,48 @@ impl App {
             (d.port, d.aim) = (now.port, now.aim);
             self.base = now;
         }
+    }
+
+    // ---- aktualizacje ----
+
+    fn check_update(&mut self, ctx: &Context) {
+        if !update::supported() || matches!(self.update, Update::Busy | Update::Ready(_)) {
+            return;
+        }
+        (self.update, self.checked) = (Update::Busy, Instant::now());
+        let exe = self.exe.clone();
+        self.background(ctx, move |_| {
+            Done::Update(match update::run(&exe) {
+                Ok(Some(v)) => Update::Ready(v),
+                Ok(None) => Update::Newest,
+                Err(e) => Update::Failed(e.msg),
+            })
+        });
+    }
+
+    /// Szuka nowej wersji co godzine, a pobrana uruchamia od razu tylko wtedy, gdy nikomu to nie przeszkodzi.
+    fn watch_update(&mut self, ctx: &Context) {
+        if self.checked.elapsed() > Duration::from_secs(3600) && self.m.store.data().updates {
+            self.check_update(ctx);
+        }
+        let idle = self.m.running() == 0 && self.draft == self.base && self.ask.is_none() && self.login.is_none() && self.opening.is_empty();
+        if matches!(self.update, Update::Ready(_)) && self.fresh.take().is_some_and(|t| t.elapsed() < Duration::from_secs(40)) && idle {
+            self.restart(ctx);
+        }
+    }
+
+    fn ask_restart(&mut self, ctx: &Context) {
+        if self.m.running() > 0 || self.draft != self.base {
+            self.ask = Some(Ask::Restart);
+        } else {
+            self.restart(ctx);
+        }
+    }
+
+    fn restart(&mut self, ctx: &Context) {
+        self.resume = self.m.running_ids();
+        (self.restart, self.leaving) = (true, true);
+        ctx.send_viewport_cmd(ViewportCommand::Close);
     }
 
     /// Przy nowej captchy: komunikat i migajaca ikona na pasku Windows.
@@ -333,11 +417,18 @@ impl App {
         let accounts = self.m.store.data().accounts;
         Panel::bottom("dol").show_separator_line(false).frame(Frame::new()).show(ui, |ui| {
             ui.add_space(8.0);
+            if let Update::Ready(v) = &self.update {
+                let text = format!("Uruchom nową wersję {v}");
+                if ui.vertical_centered_justified(|ui| button(ui, &text, Look::Main)).inner.clicked() {
+                    self.ask_restart(ui.ctx());
+                }
+                ui.add_space(2.0);
+            }
             if ui.vertical_centered_justified(|ui| button(ui, "+  Dodaj konto", Look::Soft)).inner.clicked() {
                 self.visit(Page::New);
             }
-            let note = if self.m.store.data().game.is_some() { "Gotowe do otwierania" } else { "Zapamiętaj swoją grę" };
-            if self.row(ui, Page::Game, "Okno Minecrafta", note, Mark::Art(&GRASS), "") {
+            let note = if self.m.store.data().game.is_some() { "Okno gry i aktualizacje" } else { "Zapamiętaj swoją grę" };
+            if self.row(ui, Page::Game, "Ustawienia programu", note, Mark::Art(&GRASS), "") {
                 self.visit(Page::Game);
             }
         });
@@ -645,6 +736,13 @@ impl App {
                 }
                 ("Zamknąć program?".into(), text, "Zamknij", Look::Danger)
             }
+            Ask::Restart => {
+                let mut text = if self.m.running() > 0 { "Włączone konta wyjdą na chwilę z serwera i same wrócą. ".to_owned() } else { String::new() };
+                if self.draft != self.base {
+                    text += "Niezapisane zmiany przepadną.";
+                }
+                ("Uruchomić nową wersję?".into(), text, "Uruchom", Look::Main)
+            }
             Ask::Leave(_) => ("Zapisać zmiany?".into(), "W tym formularzu są zmiany, których nie zapisano.".to_owned(), "Zapisz", Look::Main),
         };
         let leave = matches!(ask, Ask::Leave(_));
@@ -680,6 +778,7 @@ impl App {
                 self.leaving = true;
                 ctx.send_viewport_cmd(ViewportCommand::Close);
             }
+            (Some(Ask::Restart), Answer::Yes) => self.restart(ctx),
             (Some(Ask::Leave(page)), Answer::Yes) => {
                 if self.save() {
                     self.go(page);
@@ -716,6 +815,7 @@ impl eframe::App for App {
     fn logic(&mut self, ctx: &Context, _: &mut eframe::Frame) {
         self.receive();
         self.watch_captcha(ctx);
+        self.watch_update(ctx);
         let running = self.m.running() > 0;
         if running != self.awake {
             self.awake = running;
@@ -734,7 +834,10 @@ impl eframe::App for App {
             Page::Account(id) => self.account(ui, &id),
             Page::Many(ids) => self.many(ui, &ids),
             Page::New => self.new_account(ui),
-            Page::Game => self.game(ui),
+            Page::Game => drop(ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                ui.set_max_width(ui.available_width() - 12.0);
+                self.game(ui);
+            })),
         });
         let ctx = ui.ctx().clone();
         self.dialogs(&ctx);
@@ -744,6 +847,9 @@ impl eframe::App for App {
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
         keep_awake(false);
         self.m.quit();
+        if self.restart {
+            let _ = update::restart(&self.exe, &self.resume);
+        }
     }
 }
 

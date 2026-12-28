@@ -180,3 +180,32 @@ fn prywatne_okno_przegladarki() {
     assert_eq!(flag(r#""C:\Program Files\Mozilla Firefox\firefox.exe" -osint -url "%1""#), Some("-private-window"));
     assert_eq!(flag(r#""C:\Inne\inna.exe" "%1""#), None);
 }
+
+#[test]
+fn aktualizacja_programu() {
+    use konta::update::{Latest, clean, hash, newer, swap};
+    assert!(newer("2.10.0", "2.9.3") && newer("3.0.0", "2.9.9"));
+    assert!(!newer("2.4.0", "2.4.0") && !newer("2.3.9", "2.4.0") && !newer("dziwna", "2.4.0"));
+
+    let dir = std::env::temp_dir().join(format!("konta-aktualizacja-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let exe = dir.join("Konta.exe");
+    std::fs::write(&exe, "stara wersja").unwrap();
+    swap(&exe, b"nowa wersja").unwrap();
+    swap(&exe, b"najnowsza wersja").unwrap();
+    assert_eq!(std::fs::read(&exe).unwrap(), b"najnowsza wersja");
+    clean(&exe);
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+    std::fs::remove_dir_all(dir).unwrap();
+
+    let l = Latest { version: "9.0.0".into(), size: 3, sha256: hash(b"abc").to_uppercase() };
+    assert!(l.matches(b"abc") && !l.matches(b"abd"));
+}
+
+/// Program pobierze tylko plik zgodny z opisem, wiec wydanie bez nowego opisu nie dotarloby do nikogo.
+#[test]
+fn opis_wydania_pasuje_do_pliku() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../download");
+    let latest: konta::update::Latest = serde_json::from_slice(&std::fs::read(dir.join("wersja.json")).unwrap()).unwrap();
+    assert!(latest.matches(&std::fs::read(dir.join("Konta.exe")).unwrap()), "uruchom tools/wydanie.sh");
+}

@@ -159,11 +159,14 @@ pub struct Data {
     pub game: Option<SavedGame>,
     /// Pamiec dla okna Minecrafta w MB.
     pub ram: u32,
+    pub updates: bool,
+    /// Plik programu, do ktorego prowadzi skrot na pulpicie. Pusty: skrotu jeszcze nie bylo.
+    pub shortcut: String,
 }
 
 impl Default for Data {
     fn default() -> Self {
-        Data { accounts: Vec::new(), game: None, ram: 2048 }
+        Data { accounts: Vec::new(), game: None, ram: 2048, updates: true, shortcut: String::new() }
     }
 }
 

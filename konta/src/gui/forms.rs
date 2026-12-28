@@ -54,9 +54,22 @@ impl App {
         });
         section(ui, "Proxy", |ui| {
             field(ui, "Proxy tego konta", "Puste pole: konto łączy się bez proxy, z Twoim zwykłym IP.", |ui| {
-                if input(ui, &mut self.draft.proxy, "ip:port:login:hasło").changed() {
-                    self.proxy = None;
-                }
+                ui.horizontal(|ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let click = button(ui, "Wklej", Look::Plain).clicked();
+                        let r = input(ui, &mut self.draft.proxy, "ip:port:login:hasło");
+                        if click {
+                            // Nowe proxy zastepuje stare. Przy pustym schowku stare zostaje.
+                            let mut state = text_edit::TextEditState::load(ui.ctx(), r.id).unwrap_or_default();
+                            state.cursor.set_char_range(Some(text::CCursorRange::select_all_str(&self.draft.proxy)));
+                            state.store(ui.ctx(), r.id);
+                            paste(ui, &r);
+                        }
+                        if click || r.changed() {
+                            self.proxy = None;
+                        }
+                    });
+                });
             });
             ui.horizontal_wrapped(|ui| {
                 let on = !self.draft.proxy.trim().is_empty();
@@ -81,7 +94,7 @@ impl App {
                         if button(ui, if self.show_password { "Ukryj" } else { "Pokaż" }, Look::Plain).clicked() {
                             self.show_password = !self.show_password;
                         }
-                        ui.add(TextEdit::singleline(&mut self.draft.password).password(!self.show_password).desired_width(f32::INFINITY).margin(Margin::symmetric(11, 9)));
+                        edit(ui, TextEdit::singleline(&mut self.draft.password).password(!self.show_password));
                     });
                 });
             });

@@ -148,7 +148,25 @@ pub fn choice<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &s
 
 pub fn input(ui: &mut Ui, value: &mut String, hint: &str) -> Response {
     let hint = RichText::new(hint).color(Color32::from_rgb(0x6c, 0x73, 0x80));
-    ui.add(TextEdit::singleline(value).hint_text(hint).desired_width(f32::INFINITY).margin(Margin::symmetric(11, 9)))
+    edit(ui, TextEdit::singleline(value).hint_text(hint))
+}
+
+/// Pole tekstowe z „Wklej” pod prawym przyciskiem myszy.
+pub fn edit(ui: &mut Ui, text: TextEdit) -> Response {
+    let r = ui.add(text.desired_width(f32::INFINITY).margin(Margin::symmetric(11, 9)));
+    r.context_menu(|ui| {
+        if ui.button("Wklej").clicked() {
+            paste(ui, &r);
+            ui.close();
+        }
+    });
+    r
+}
+
+/// Wkleja schowek do pola, tak samo jak Ctrl+V.
+pub fn paste(ui: &Ui, field: &Response) {
+    field.request_focus();
+    ui.send_viewport_cmd(ViewportCommand::RequestPaste);
 }
 
 pub fn field(ui: &mut Ui, name: &str, hint: &str, content: impl FnOnce(&mut Ui)) {

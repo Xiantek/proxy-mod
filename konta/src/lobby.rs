@@ -9,7 +9,7 @@ use crate::nbt;
 use crate::state::Bag;
 use crate::store::STEP;
 use crate::proto::{Dir, Phase, Val, id_of, put_string, put_varint};
-use crate::text::{has, normalize, plain, readable};
+use crate::text::{clean, has, normalize, of, plain, readable};
 
 const LOGIN_WORDS: [&str; 8] = ["logow", "zaloguj", "login", "log in", "hasl", "password", "autoryz", "auth"];
 const SELECTOR: [&str; 14] = [
@@ -39,6 +39,10 @@ pub struct LobbyData {
     before: String,
     /// Ostatni opis menu w dzienniku. Ten sam nie wraca przy kazdej probie.
     said: String,
+    /// Kiedy w pasku pojawil sie przedmiot do wyboru trybu.
+    seen: Option<u64>,
+    /// Menu bylo puste, wiec nie wiadomo, czy jest w nim tryb.
+    empty: bool,
     /// Menu obejrzane tylko po to, zeby pokazac tryby w ustawieniach.
     learned: bool,
 }
@@ -83,9 +87,16 @@ impl Core {
 
     /// Kompas lub "wybor trybu" w pasku znaczy, ze jestesmy w lobby.
     pub fn selector(&self) -> Option<usize> {
-        let named = |i: &usize| self.state.item(*i).is_some_and(|it| has(&items::label(it), &SELECTOR));
-        let compass = |i: &usize| self.state.item(*i).is_some_and(|it| items::name(it) == "compass");
-        (0..9).find(named).or_else(|| (0..9).find(compass))
+        let mut all: Vec<usize> = Vec::new();
+        let labels: Vec<String> = (0..9).map(|i| self.state.item(i).map(items::label).unwrap_or_default()).collect();
+        // Najpierw "wybor trybu", a dopiero potem np. "wybor serwera".
+        all.extend(SELECTOR.iter().flat_map(|word| labels.iter().enumerate().filter(move |(_, l)| l.contains(word)).map(|(i, _)| i)));
+        all.extend((0..9).filter(|i| self.state.item(*i).is_some_and(|it| items::name(it) == "compass")));
+        let mut seen = std::collections::HashSet::new();
+        all.retain(|i| seen.insert(*i));
+        // Gdy w menu dwa razy nie bylo trybu, sprawdzamy nastepny przedmiot.
+        let turn = if self.lobby.before.is_empty() { self.lobby.missed as usize / 2 } else { 0 };
+        (!all.is_empty()).then(|| all[turn % all.len()])
     }
 
     /// Probuje do skutku: konto ma trafic na swoj tryb takze wtedy, gdy ten akurat sie restartuje.
@@ -114,6 +125,11 @@ impl Core {
         }
         self.lobby.note = format!("Lobby: wybiera tryb {}", self.cfg.mode);
         let clock = self.lobby.clock;
+        // Tuz po wejsciu lobby bywa jeszcze niegotowe i otwiera puste menu.
+        if self.lobby.seen.is_none() && selector.is_some() {
+            self.lobby.seen = Some(clock);
+            self.lobby.next = self.lobby.next.max(clock + 30);
+        }
         // Klikniecie otworzylo nastepne menu.
         let deeper = self.lobby.clicked.filter(|(w, _)| id.is_some_and(|i| i != *w)).map(|(_, n)| n);
         if deeper.is_some_and(|n| found.is_none_or(|(f, _)| f > n)) && self.lobby.waits.is_none() {
@@ -138,13 +154,15 @@ impl Core {
             }
             self.lobby.next = clock + if self.lobby.picks < 6 { 60 } else { 200 };
         } else if self.state.window.is_some() {
-            if clock < *self.lobby.waits.get_or_insert(clock) + 40 {
+            let patience = if self.menu_empty() { 100 } else { 40 };
+            if clock < *self.lobby.waits.get_or_insert(clock) + patience {
                 return true;
             }
             self.lobby.before = deeper.map_or(String::new(), |n| steps[..=n].join(STEP));
             let names = self.see_menu(&self.lobby.before.clone());
+            self.lobby.empty = names.is_empty();
             let text = match (names.is_empty(), self.lobby.before.is_empty()) {
-                (true, _) => "Lobby: menu jest puste albo się nie wczytało".into(),
+                (true, _) => self.about_empty(selector),
                 (_, true) => format!("Lobby: w menu nie ma trybu „{}”. Jest w nim: {}", self.cfg.mode, names.join(", ")),
                 _ => format!("Lobby: po wybraniu „{}” serwer otworzył drugie menu. Jest w nim: {}", self.lobby.before, names.join(", ")),
             };
@@ -176,6 +194,18 @@ impl Core {
         self.swing();
         self.lobby.waits = None;
         self.lobby.next = self.lobby.clock + 30;
+    }
+
+    fn menu_empty(&self) -> bool {
+        self.state.window.as_ref().is_none_or(|w| !w.filled || (0..w.size).all(|i| w.bag.get(i).is_none()))
+    }
+
+    /// Szczegoly, po ktorych widac, co serwer przyslal zamiast menu.
+    fn about_empty(&self, selector: Option<usize>) -> String {
+        let Some(w) = &self.state.window else { return String::new() };
+        let item = selector.and_then(|i| self.state.item(i)).map_or(String::new(), |i| readable(&items::title(i)));
+        let state = if w.filled { "jest puste" } else { "nie wczytało się" };
+        format!("Lobby: menu „{}” {state}. Pola: {}, otwarte przedmiotem „{item}”", readable(&clean(&of(&w.title))), w.size)
     }
 
     /// Zapamietuje, co jest w otwartym menu, zeby mozna bylo to wybrac w ustawieniach.
@@ -238,6 +268,8 @@ impl Core {
                 return self.cfg.farm.on.then(|| "Konto stoi w lobby. Wybierz tryb w Ustawieniach konta".into());
             } else if self.lobby.missed == 0 {
                 return None;
+            } else if self.lobby.empty {
+                "Menu w lobby się nie wczytało. Konto próbuje dalej".into()
             } else if self.lobby.before.is_empty() {
                 format!("W menu lobby nie ma „{}”. Kliknij właściwy tryb na liście w Ustawieniach konta", self.cfg.mode)
             } else {
@@ -465,11 +497,14 @@ mod tests {
         c.state.inventory.slots[40] = item("compass", "§aWybór trybu");
         c.lobby_tick();
         assert!(c.lobby.busy);
+        // Swieze lobby dostaje chwile na wczytanie.
+        assert_eq!(c.state.held, 0);
+        (0..30).for_each(|_| c.lobby_tick());
         assert_eq!(c.state.held, 4);
         // Menu: 9 pol i ekwipunek pod nimi.
         let menu = |slot: usize, it: Val| {
             let mut w = Window::default();
-            w.filled = true;
+            (w.filled, w.size) = (true, 9);
             w.bag.slots = vec![Val::Null; 45];
             w.bag.slots[40] = item("compass", "§aWybór trybu");
             w.bag.slots[slot] = it;
@@ -515,7 +550,7 @@ mod tests {
         c.state.inventory.slots[40] = item("compass", "§aWybór trybu");
         let menu = |id: i64, list: &[(usize, &str)]| {
             let mut w = Window::default();
-            (w.id, w.filled) = (id, true);
+            (w.id, w.filled, w.size) = (id, true, 9);
             w.bag.slots = vec![Val::Null; 45];
             w.bag.slots[40] = item("compass", "§aWybór trybu");
             list.iter().for_each(|(i, n)| w.bag.slots[*i] = item("stone", n));
@@ -523,7 +558,7 @@ mod tests {
         };
         let first = [(1, "» BoxPvP «"), (2, "» EARTH SMP «"), (3, "\u{e001}")];
         let second = [(1, "Kanał 1"), (2, "Kanał 1"), (3, "Kanał 2")];
-        (0..31).for_each(|_| c.lobby_tick());
+        (0..62).for_each(|_| c.lobby_tick());
         c.state.window = menu(1, &first);
         (0..31).for_each(|_| c.lobby_tick());
         assert_eq!(log(&c), ["Lobby: wybieram EARTH SMP"]);
@@ -536,7 +571,7 @@ mod tests {
         // Wybor z listy prowadzi przez oba menu.
         c.cfg.mode = seen[4].into();
         c.lobby.reset();
-        c.lobby_tick();
+        (0..31).for_each(|_| c.lobby_tick());
         c.state.window = menu(3, &first);
         (0..35).for_each(|_| c.lobby_tick());
         assert_eq!(c.lobby.clicked, Some((3, 0)));
@@ -545,6 +580,38 @@ mod tests {
         assert_eq!(c.lobby.clicked, Some((4, 1)));
         assert_eq!(find(&c.state.window.as_ref().unwrap().bag, "Kanał 1 (pole 3)"), Some(2));
         assert_eq!(find(&menu(5, &first).unwrap().bag, "pole 4"), Some(3));
+    }
+
+    /// Lobby z filmu: menu bez ekwipunku gracza albo przyslane po jednym polu, a obok przedmiot do innego menu.
+    #[test]
+    fn menu_przyslane_nietypowo() {
+        let none = || map! { "itemCount" => 0 };
+        let tile = |n: &str| map! { "itemCount" => 1, "itemId" => 1, "addedComponentCount" => 1, "removedComponentCount" => 0, "components" => item("stone", n).get("components").clone(), "removeComponents" => Vec::<Val>::new() };
+        for whole in [true, false] {
+            let mut c = core(AccountCfg { password: format!("m{whole}"), mode: "EARTH SMP".into(), ..Default::default() });
+            c.state.inventory.slots[36] = item("compass", "§bWybór serwera");
+            c.state.inventory.slots[40] = item("paper", "§eWybór Trybu");
+            (0..31).for_each(|_| c.lobby_tick());
+            assert_eq!(c.state.held, 4);
+            let mut get = |name: &'static str, p: Val| {
+                let raw = std::sync::Arc::new(crate::proto::encode(Phase::Play, Dir::Client, name, &p));
+                c.state.observe(name, &raw).unwrap();
+            };
+            get("open_window", map! { "windowId" => 1, "inventoryType" => 2, "windowTitle" => nbt::network(&Value::String("WYBÓR TRYBU".into())) });
+            if whole {
+                let mut items: Vec<Val> = (0..27).map(|_| none()).collect();
+                (items[12], items[14]) = (tile("ʙᴏxᴘᴠᴘ"), tile("ᴇᴀʀᴛʜ ꜱᴍᴘ"));
+                get("window_items", map! { "windowId" => 1, "stateId" => 1, "items" => items, "carriedItem" => none() });
+            } else {
+                get("set_slot", map! { "windowId" => 1, "stateId" => 1, "slot" => 12, "item" => tile("ʙᴏxᴘᴠᴘ") });
+                get("set_slot", map! { "windowId" => 1, "stateId" => 1, "slot" => 14, "item" => tile("ᴇᴀʀᴛʜ ꜱᴍᴘ") });
+            }
+            assert_eq!(find(&c.state.window.as_ref().unwrap().bag, "EARTH SMP"), Some(14));
+            assert_eq!(c.selector(), Some(4));
+            (0..31).for_each(|_| c.lobby_tick());
+            assert_eq!(log(&c), ["Lobby: wybieram EARTH SMP"]);
+            assert_eq!(c.store.menu(&c.cfg.server), ["BOXPVP", "EARTH SMP"]);
+        }
     }
 
     #[test]

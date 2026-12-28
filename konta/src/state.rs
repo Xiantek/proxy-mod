@@ -87,6 +87,24 @@ pub struct Window {
     pub bag: Bag,
     /// Serwer przyslal juz zawartosc.
     pub filled: bool,
+    /// Ile pol ma samo menu, bez ekwipunku gracza pod nim.
+    pub size: usize,
+}
+
+/// Pola okna wedlug jego rodzaju. Kolejnosc z rejestru minecraft:menu w 1.21.11.
+fn menu_size(kind: i64) -> usize {
+    match kind {
+        0..=5 => (kind as usize + 1) * 9,
+        6 => 9,
+        7 => 10,
+        9 | 17 => 1,
+        11 | 16 => 5,
+        12 => 10,
+        13 | 24 => 2,
+        18 | 21 => 4,
+        20 => 27,
+        _ => 3,
+    }
 }
 
 #[derive(Default)]
@@ -349,6 +367,10 @@ impl State {
                     {
                         bag.put(slot, item.get("item").clone());
                     }
+                    // Niektore serwery przysylaja menu po jednym polu.
+                    if let Some(w) = self.window.as_mut().filter(|w| w.id == id && (0..w.size as i64).contains(&(slot as i64))) {
+                        w.filled = true;
+                    }
                     return Ok(Val::Null);
                 }
                 bag.raws = Latest::default();
@@ -356,11 +378,16 @@ impl State {
                 let p = read(raw);
                 // Jeden dziwny przedmiot nie moze schowac calego menu.
                 let items = p.as_ref().map_or_else(|_| some_items(raw), |p| Ok(p.get("items").list().to_vec()))?;
-                if let Some(bag) = self.bag(id) {
-                    bag.slots = items;
-                }
-                if let Some(w) = self.window.as_mut().filter(|w| w.id == id) {
+                if let Some(w) = self.window.as_mut().filter(|w| w.id == id && id != 0) {
+                    // Czesc serwerow przysyla same pola menu, bez ekwipunku gracza.
+                    if items.len() >= w.bag.slots.len() {
+                        w.bag.slots = items;
+                    } else {
+                        w.bag.slots.splice(..items.len(), items);
+                    }
                     w.filled = true;
+                } else if let Some(bag) = self.bag(id) {
+                    bag.slots = items;
                 }
                 self.cursor = p?.get("carriedItem").clone();
                 return Ok(Val::Null);
@@ -654,7 +681,12 @@ impl State {
             }
             // ekwipunek i skrzynki
             "open_window" => {
-                self.window = Some(Window { id: p.get("windowId").int(), title: p.get("windowTitle").clone(), open: raw.clone(), bag: Bag::default(), filled: false });
+                let size = menu_size(p.get("inventoryType").int());
+                // Pod menu widac ekwipunek, takze zanim serwer przysle go jeszcze raz.
+                let own = (9..45).map(|i| self.inventory.slots.get(i).cloned().unwrap_or_default());
+                let slots = std::iter::repeat_n(Val::Null, size).chain(own).collect();
+                let bag = Bag { slots, ..Default::default() };
+                self.window = Some(Window { id: p.get("windowId").int(), title: p.get("windowTitle").clone(), open: raw.clone(), bag, filled: false, size });
             }
             "close_window" => {
                 if self.window.as_ref().is_some_and(|w| w.id == p.get("windowId").int()) {

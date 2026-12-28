@@ -1,0 +1,28 @@
+KONTA MINECRAFT 1.21.11
+
+START
+1. Rozpakuj cały ZIP (prawy przycisk, "Wyodrębnij wszystkie").
+2. Kliknij dwa razy START.bat. Gdy Windows ostrzega: "Więcej informacji", potem "Uruchom mimo to".
+3. W przeglądarce otworzy się panel. Kliknij "Dodaj konto": nick, serwer i proxy (puste = bez proxy).
+4. Kliknij "Uruchom wszystkie". Czarnego okna nie zamykaj, dopóki konta mają grać.
+
+OTWIERANIE KONTA JAKO MINECRAFT
+Raz: włącz Minecrafta z launchera, poczekaj na ekran główny i kliknij w panelu "Zapamiętaj grę".
+Potem przy koncie klikaj "Otwórz w Minecrafcie". Po zamknięciu okna konto gra dalej w tle.
+Gdyby to nie działało z Twoim launcherem: zamknij grę, kliknij "Dopisz konta do listy serwerów w grze"
+i wejdź na konto z listy serwerów.
+
+JABŁKA
+1. Otwórz konto, idź na farmę. Nożyce w slocie 1, jedzenie w slocie 2, liście w pozostałych.
+2. Wyceluj w miejsce, gdzie mają stać liście, i zamknij okno gry.
+3. W panelu kliknij "Włącz jabłka".
+Skrzynki (jeśli ich używasz) stoją po lewej i po prawej, na wysokości celownika.
+
+SZYBSZY MINECRAFT
+optymalizuj-minecraft.bat ustawia najszybszą grafikę, przywroc-ustawienia.bat cofa zmiany.
+
+WAŻNE
+Działa na serwerach bez logowania Microsoft (online-mode=false).
+Folder "dane" ma Twoje hasła zwykłym tekstem. Nie wysyłaj go nikomu.
+Serwer może zakazywać kilku kont albo botów. Sprawdź jego regulamin.
+Zasady farmienia pochodzą z moda Apple Bot 4.2 (autor: bkubiakdev, licencja MIT).

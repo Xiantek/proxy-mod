@@ -37,3 +37,16 @@ Zmiana działa od następnego połączenia z serwerem.
 ## Budowanie
 
 `./gradlew build` (Java 21), wynik jest w `build/libs`.
+
+## Konta Minecraft (osobna aplikacja)
+
+W folderze [`konta/`](konta) jest osobny program na Windows: kilka kont 1.21.11 naraz bez okna gry, każde z własnym
+proxy albo bez, z farmą jabłek według zasad moda Apple Bot (bkubiakdev, MIT). Konto można w każdej chwili otworzyć jako
+zwykłego Minecrafta, a po zamknięciu okna gra dalej w tle. Instrukcja: [`konta/windows/CZYTAJ.txt`](konta/windows/CZYTAJ.txt).
+
+```
+cd konta
+npm ci
+npm test
+npm run build    # dist/Konta-Minecraft.zip
+```

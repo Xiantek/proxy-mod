@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::engine::{self, Cmd, Handle, Notify, PACK_PORT, Status};
+use crate::history::{History, minute};
 use crate::launch;
 use crate::net::{self, Fail, Net};
 use crate::store::{AccountCfg, FIRST_PORT, Store};
@@ -15,6 +16,7 @@ const STAGGER: Duration = Duration::from_secs(5);
 
 pub struct Manager {
     pub store: Arc<Store>,
+    pub history: History,
     notify: Notify,
     /// Ktos uruchomil program drugi raz: trzeba pokazac to okno.
     show: Notify,
@@ -25,7 +27,7 @@ pub struct Manager {
 impl Manager {
     /// `door` pilnuje tez, zeby program dzialal tylko raz.
     pub fn new(store: Arc<Store>, door: TcpListener, notify: Notify, show: Notify) -> Arc<Manager> {
-        let m = Arc::new(Manager { store, notify, show, accounts: Mutex::default(), queue: Mutex::default() });
+        let m = Arc::new(Manager { history: History::open(store.dir()), store, notify, show, accounts: Mutex::default(), queue: Mutex::default() });
         for cfg in m.store.data().accounts {
             m.add(cfg);
         }
@@ -34,6 +36,16 @@ impl Manager {
             for s in door.incoming().flatten() {
                 let m = packs.clone();
                 std::thread::spawn(move || drop(m.serve_pack(s)));
+            }
+        });
+        let counter = m.clone();
+        std::thread::spawn(move || {
+            for n in 1u64.. {
+                std::thread::sleep(Duration::from_secs(2));
+                counter.count();
+                if n.is_multiple_of(60) {
+                    counter.history.save(minute());
+                }
             }
         });
         let starter = m.clone();
@@ -52,24 +64,32 @@ impl Manager {
         m
     }
 
+    /// Dopisuje do historii to, co konta zrobily od ostatniego razu.
+    fn count(&self) {
+        // Blokada na caly czas: usuniete wlasnie konto nie moze wrocic do historii.
+        let all = self.accounts.lock().unwrap();
+        let now = minute();
+        all.iter().for_each(|(id, h)| self.history.feed(id, h.view().stats, now));
+    }
+
     pub fn get(&self, id: &str) -> Option<Arc<Handle>> {
         self.accounts.lock().unwrap().iter().find(|(i, _)| i == id).map(|(_, h)| h.clone())
     }
 
     /// Port bywa zajety przez inny program: wtedy bierzemy nastepny wolny.
-    fn add(&self, mut cfg: AccountCfg) {
+    fn add(&self, mut cfg: AccountCfg) -> bool {
         let taken: Vec<u16> = self.store.data().accounts.iter().filter(|a| a.id != cfg.id).map(|a| a.port).collect();
         let first = cfg.port.max(FIRST_PORT);
         let door = (first..=u16::MAX).chain(FIRST_PORT..first).filter(|p| !taken.contains(p)).find_map(|p| Some((p, TcpListener::bind(net::local(p)).ok()?)));
-        let Some((port, door)) = door else { return };
+        let Some((port, door)) = door else { return false };
         if port != cfg.port {
             cfg.port = port;
             self.store.update(&cfg.id, |c| c.port = port);
         }
         let id = cfg.id.clone();
-        if let Ok(h) = engine::spawn(cfg, door, self.store.clone(), self.notify.clone()) {
-            self.accounts.lock().unwrap().push((id, Arc::new(h)));
-        }
+        let Ok(h) = engine::spawn(cfg, door, self.store.clone(), self.notify.clone()) else { return false };
+        self.accounts.lock().unwrap().push((id, Arc::new(h)));
+        true
     }
 
     pub fn put(&self, cfg: AccountCfg) -> Result<String, String> {
@@ -77,7 +97,8 @@ impl Manager {
         let id = cfg.id.clone();
         match self.get(&id) {
             Some(h) => h.cmd(Cmd::Config(Box::new(cfg))),
-            None => self.add(cfg),
+            None if !self.add(cfg) => return Err("Konto jest zapisane, ale system nie pozwolił go włączyć. Uruchom program ponownie".into()),
+            None => {}
         }
         Ok(id)
     }
@@ -88,6 +109,7 @@ impl Manager {
         if let Some(i) = all.iter().position(|(a, _)| a == id) {
             all.remove(i).1.cmd(Cmd::Quit);
         }
+        self.history.remove(id);
         self.store.change(|d| d.accounts.retain(|a| a.id != id));
     }
 
@@ -125,6 +147,8 @@ impl Manager {
 
     /// Zamyka wszystko przed wyjsciem z programu.
     pub fn quit(&self) {
+        self.count();
+        self.history.save(minute());
         self.queue.lock().unwrap().clear();
         self.accounts.lock().unwrap().iter().for_each(|(_, h)| h.cmd(Cmd::Quit));
         std::thread::sleep(Duration::from_millis(300));

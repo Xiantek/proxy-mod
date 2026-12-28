@@ -37,7 +37,7 @@ impl Core {
         if self.cfg.password.is_empty() || self.local.is_some() || l.logins >= 2 || l.login_at > 0 {
             return;
         }
-        if normalize(text).contains("/login") && !self.has_farm_items() {
+        if normalize(text).contains("/login") {
             self.lobby.login_at = self.lobby.clock + 30;
         }
     }
@@ -50,7 +50,7 @@ impl Core {
             let command = format!("/login {}", self.cfg.password);
             self.say(&command);
         }
-        self.lobby.busy = self.choose_mode();
+        self.lobby.busy = !self.captcha.on && self.choose_mode();
     }
 
     /// Kompas lub "wybor trybu" w pasku znaczy, ze jestesmy w lobby.
@@ -273,5 +273,60 @@ mod tests {
         }
         // Hasla nie ma w dzienniku.
         assert_eq!(log(&c), ["/login ***", "/login ***"]);
+    }
+
+    #[test]
+    fn captcha_zatrzymuje_wszystko_i_niczego_nie_klika() {
+        let mut c = core(AccountCfg { password: "c".into(), mode: "EARTH SMP".into(), ..Default::default() });
+        c.state.inventory.slots[40] = item("compass", "§aWybór trybu");
+        let title = Val::Bin(nbt::network(&Value::String("Kliknij niebieską wełnę".into())));
+        let mut w = Window::default();
+        (w.title, w.filled) = (title, true);
+        c.state.window = Some(w);
+        c.captcha_tick();
+        c.lobby_tick();
+        assert!(c.captcha.on && !c.lobby.busy && c.state.window.is_some());
+        c.state.window = None;
+        c.captcha_tick();
+        c.lobby_tick();
+        assert!(!c.captcha.on && c.lobby.busy);
+        // Napis od serwera znika po udanej weryfikacji, a rozmowa graczy przy farmieniu nic nie znaczy.
+        c.captcha_text("Wybierz slot z figurą: koło", false);
+        c.captcha_tick();
+        assert!(c.captcha.on);
+        c.captcha_text("Weryfikacja przebiegła pomyślnie", true);
+        c.captcha_tick();
+        assert!(!c.captcha.on);
+        c.state.inventory.slots[36] = item("shears", "Nożyce");
+        c.captcha_text("Ala: miał ktoś captcha?", true);
+        c.captcha_tick();
+        assert!(!c.captcha.on);
+    }
+
+    #[test]
+    fn captcha_z_mapami_wokol_postaci() {
+        let mut c = core(AccountCfg { password: "d".into(), farm: crate::store::FarmCfg { on: true, ..Default::default() }, ..Default::default() });
+        let packet = |name: &str, p: Val| Arc::new(crate::proto::encode(Phase::Play, Dir::Client, name, &p));
+        let frame = |id: i64, x: f64| {
+            packet("spawn_entity", map! {
+                "entityId" => id, "objectUUID" => id as u128, "type" => 73, "x" => x, "y" => 0.0, "z" => 0.0,
+                "velocity" => map! { "x" => 0.0, "y" => 0.0, "z" => 0.0 }, "pitch" => 0, "yaw" => 0, "headPitch" => 0, "objectData" => 0
+            })
+        };
+        // Numer pakietu i numer mapy, reszta tresci jest dla nas niewazna.
+        let mut map = Vec::new();
+        put_varint(&mut map, id_of(Phase::Play, Dir::Client, "map"));
+        put_varint(&mut map, 7);
+        c.state.observe("map", &Arc::new(map)).unwrap();
+        // Logo serwera z map daleko od postaci to nie captcha.
+        c.state.observe("spawn_entity", &frame(5, 30.0)).unwrap();
+        (0..60).for_each(|_| c.captcha_tick());
+        assert!(!c.captcha.on);
+        c.state.observe("spawn_entity", &frame(6, 2.0)).unwrap();
+        (0..60).for_each(|_| c.captcha_tick());
+        assert!(c.captcha.on);
+        c.state.inventory.slots[36] = item("shears", "Nożyce");
+        c.captcha_tick();
+        assert!(!c.captcha.on);
     }
 }

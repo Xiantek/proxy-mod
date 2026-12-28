@@ -16,6 +16,7 @@ use crate::auth;
 use crate::conn::{Conn, ConnEvent};
 use crate::data::GAME;
 use crate::farm::{FarmData, Job, Stats};
+use crate::captcha::Captcha;
 use crate::lobby::LobbyData;
 use crate::local::Session;
 use crate::net::{self, Fail, Net};
@@ -68,6 +69,8 @@ pub struct View {
     pub detail: String,
     /// Konto jest teraz otwarte w Minecrafcie.
     pub open: bool,
+    /// Serwer sprawdza, czy gra czlowiek, i nikt jeszcze nie otworzyl gry.
+    pub captcha: bool,
     pub health: i64,
     pub food: i64,
     pub pos: Option<Pos>,
@@ -150,6 +153,7 @@ pub fn spawn(cfg: AccountCfg, door: TcpListener, store: Arc<Store>, notify: Noti
             core = Core::new(cfg, store.clone(), shared.clone(), tx.clone(), notify.clone());
             (core.wanted, core.attempt, core.tries, core.logged) = (old.wanted, old.attempt, old.tries, old.logged);
             core.next_session = old.next_session;
+            core.farm.stats = old.farm.stats;
             core.lost("Wewnętrzny błąd programu", false);
         }
     })?;
@@ -201,6 +205,9 @@ impl Account {
         {
             let mut c = self.core.borrow_mut();
             c.admit();
+            if c.placed && c.in_phase == Phase::Play {
+                c.captcha_tick();
+            }
             if !c.quiet() || !c.placed {
                 return;
             }
@@ -309,6 +316,7 @@ pub struct Core {
     pub success: Option<Raw>,
     pub farm: FarmData,
     pub lobby: LobbyData,
+    pub captcha: Captcha,
 }
 
 /// Bez okna wystarcza najblizsze kawalki swiata: mniej pamieci i mniej danych z proxy.
@@ -405,6 +413,7 @@ impl Core {
             success: None,
             farm: FarmData::default(),
             lobby: LobbyData::default(),
+            captcha: Captcha::default(),
         }
     }
 
@@ -448,8 +457,12 @@ impl Core {
         let s = &self.state;
         let view = View {
             status: self.status,
-            detail: self.detail.clone(),
+            detail: match self.retry_at {
+                Some(t) => format!("{}. Ponowię za {} s", self.detail, t.saturating_duration_since(Instant::now()).as_secs() + 1),
+                None => self.detail.clone(),
+            },
             open: self.local.is_some(),
+            captcha: online && self.captcha.on && self.local.is_none(),
             health: if online { s.health.ceil() as i64 } else { 0 },
             food: if online { s.food } else { 0 },
             pos: (online && self.placed).then(|| s.me.pos.floor()),
@@ -540,6 +553,9 @@ impl Core {
                 if moved && self.wanted {
                     self.stop("");
                     self.on_cmd(Cmd::Start);
+                } else if moved && self.status == Status::Stopped {
+                    // Blad dotyczyl starych ustawien.
+                    self.set_status(Status::Stopped, "");
                 }
             }
             Cmd::Say(text) => {
@@ -629,7 +645,7 @@ impl Core {
         let extra = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.subsec_nanos() as u64 % 3000);
         let wait = Duration::from_millis(RETRY[self.tries.min(RETRY.len() - 1)] * 1000 + extra);
         self.tries += 1;
-        self.set_status(Status::Waiting, format!("{reason}. Ponowię za {} s", wait.as_secs()));
+        self.set_status(Status::Waiting, reason.trim_end_matches('.'));
         self.retry_at = Some(Instant::now() + wait);
     }
 
@@ -861,6 +877,7 @@ impl Core {
                 self.body = Body::default();
                 (self.placed, self.loaded, self.ready) = (false, false, true);
                 self.lobby.reset();
+                self.captcha = Captcha::default();
                 self.set_status(Status::Online, "");
                 self.log(Kind::Info, "Konto jest na serwerze");
                 self.online_since = Some(Instant::now());
@@ -924,7 +941,11 @@ impl Core {
         if !["action_bar", "set_title_text", "set_title_subtitle"].contains(&kind) {
             self.log(Kind::Chat, text.clone());
         }
-        self.lobby_message(&text);
+        // Prosbe o haslo przysyla serwer. Slowo /login napisane przez innego gracza nic nie znaczy.
+        if !["player_chat", "profileless_chat"].contains(&kind) {
+            self.lobby_message(&text);
+            self.captcha_text(&text, kind == "system_chat");
+        }
         let cfg = &self.cfg.farm;
         self.farm.message(cfg, &text, kind);
     }
@@ -1156,6 +1177,7 @@ impl Core {
         }
         self.sent.idle = 20;
         self.lobby.reset();
+        self.captcha = Captcha::default();
         self.log(Kind::Info, "Zamknięto okno, konto gra dalej w tle");
     }
 

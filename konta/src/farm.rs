@@ -69,11 +69,15 @@ pub fn tick(core: &Rc<RefCell<Core>>, job: &mut Option<Job>) {
         let mut c = core.borrow_mut();
         let c = &mut *c;
         c.farm.clock += 1;
-        if std::mem::take(&mut c.farm.restart) || !c.cfg.farm.on || c.lobby.busy || job.as_ref().is_some_and(|j| j.mode != c.cfg.farm.mode) {
+        if std::mem::take(&mut c.farm.restart) || !c.cfg.farm.on || c.lobby.busy || c.captcha.on || job.as_ref().is_some_and(|j| j.mode != c.cfg.farm.mode) {
             *job = None;
             c.farm.settle = 0;
         }
         if !c.cfg.farm.on {
+            return;
+        }
+        if c.captcha.on {
+            c.farm.note = "Czeka, aż przejdziesz captchę".into();
             return;
         }
         if c.lobby.busy {
@@ -89,7 +93,10 @@ pub fn tick(core: &Rc<RefCell<Core>>, job: &mut Option<Job>) {
             }
             c.close_window();
         }
-        c.farm.stats.ticks += 1;
+        // Czas sprzedawania i czekania w lobby nie moze zanizac jablek na godzine.
+        if c.cfg.farm.mode == FarmMode::Farma && c.has_farm_items() {
+            c.farm.stats.ticks += 1;
+        }
     }
     let j = job.get_or_insert_with(|| {
         let c = core.borrow();
@@ -101,6 +108,7 @@ pub fn tick(core: &Rc<RefCell<Core>>, job: &mut Option<Job>) {
             next_dump: 0,
             next_restock: 0,
             repair_at: 0,
+            eat_at: 0,
             since_dump: 0,
             leaf_slot: 1,
         };
@@ -186,6 +194,7 @@ struct Farmer {
     next_dump: u64,
     next_restock: u64,
     repair_at: u64,
+    eat_at: u64,
     since_dump: u32,
     leaf_slot: usize,
 }
@@ -311,9 +320,9 @@ impl Farmer {
         }
     }
 
-    async fn eat(&self) -> bool {
+    async fn eat(&mut self) -> bool {
         let before = self.r().state.food;
-        if !self.cfg().eat || before > self.cfg().hunger {
+        if !self.cfg().eat || before > self.cfg().hunger || self.clock() < self.eat_at {
             return false;
         }
         let Some(slot) = self.r().find(is_food, 0..9) else { return false };
@@ -321,7 +330,10 @@ impl Farmer {
         self.c().select(slot);
         wait(1).await;
         self.c().use_item();
-        self.until(|c| c.state.food > before, 45).await;
+        if !self.until(|c| c.state.food > before, 45).await {
+            // Serwer nie pozwala tu jesc: farma ma isc dalej, a nie probowac bez konca.
+            self.eat_at = self.clock() + 600;
+        }
         self.c().release();
         self.c().select(0);
         wait(2).await;
@@ -506,7 +518,9 @@ impl Farmer {
             let mut c = self.c();
             c.select(0);
             c.punch(&hit);
-            c.farm.note = if self.fails < 20 { "Farmi" } else { "Serwer nie pozwala tu stawiać liści" }.into();
+            // Bez miejsca jablka zostaja na ziemi i statystyka stoi.
+            let room = c.empty() > 0 || c.find(|i| is_apple(i) && count(i) < 64, 0..36).is_some();
+            c.farm.note = if room { "Farmi" } else { "Farmi, ale ekwipunek jest pełny i jabłka zostają na ziemi" }.into();
             c.farm.stats.cycles += 1;
             c.farm.stats.cycles
         };

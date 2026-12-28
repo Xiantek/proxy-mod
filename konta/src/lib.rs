@@ -6,6 +6,8 @@ pub mod text;
 pub mod auth;
 pub mod conn;
 pub mod net;
+pub mod captcha;
+pub mod history;
 pub mod items;
 pub mod physics;
 pub mod state;

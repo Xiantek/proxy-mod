@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::net::parse_proxy;
 
+const LOST_PROXY: &str = "wpisz proxy jeszcze raz";
+
 pub const FIRST_PORT: u16 = 25601;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -150,6 +152,7 @@ impl Default for Data {
 pub struct Store {
     file: PathBuf,
     data: Mutex<Data>,
+    problem: Mutex<Option<String>>,
     pub notice: Option<String>,
 }
 
@@ -158,6 +161,7 @@ fn read(file: &Path) -> Result<Data, String> {
     let mut data: Data = serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|e| e.to_string())?;
     data.accounts.retain(|a| !a.id.is_empty());
     data.accounts.iter_mut().for_each(|a| a.farm.fix());
+    data.ram = data.ram.max(2048);
     Ok(data)
 }
 
@@ -183,20 +187,19 @@ impl Store {
         }
         let mut lost = false;
         for a in &mut data.accounts {
-            for s in [&mut a.password, &mut a.proxy, &mut a.token] {
-                match secret::show(s) {
-                    Some(v) => *s = v,
-                    None => {
-                        s.clear();
-                        lost = true;
-                    }
-                }
+            // Bez proxy konto pokazaloby serwerowi prawdziwe IP, dlatego zamiast pustego pola
+            // zostaje tekst, z ktorym polaczenie sie nie uda.
+            for (s, instead) in [(&mut a.password, ""), (&mut a.proxy, LOST_PROXY), (&mut a.token, "")] {
+                *s = secret::show(s).unwrap_or_else(|| {
+                    lost = true;
+                    instead.to_owned()
+                });
             }
         }
         if lost {
             notice = Some("Hasła i proxy zapisano na innym komputerze lub koncie Windows. Wpisz je jeszcze raz w Ustawieniach".into());
         }
-        let store = Store { file, data: Mutex::new(data), notice };
+        let store = Store { file, data: Mutex::new(data), problem: Mutex::default(), notice };
         // Konta z poprzedniej wersji od razu trafiaja na nowe miejsce, a sekrety pod szyfr.
         store.change(|_| ());
         Ok(store)
@@ -209,10 +212,17 @@ impl Store {
     pub fn change<T>(&self, f: impl FnOnce(&mut Data) -> T) -> T {
         let mut data = self.data.lock().unwrap();
         let out = f(&mut data);
-        if let Err(e) = self.save(&data) {
-            eprintln!("Nie można zapisać {}: {e}", self.file.display());
-        }
+        *self.problem.lock().unwrap() = self.save(&data).err().map(|e| format!("Nie udało się zapisać ustawień: {e}. Sprawdź wolne miejsce na dysku i folder {}", self.dir().display()));
         out
+    }
+
+    /// Powod, dla ktorego ostatni zapis sie nie udal. Kazdy oddaje tylko raz.
+    pub fn problem(&self) -> Option<String> {
+        self.problem.lock().unwrap().take()
+    }
+
+    pub fn dir(&self) -> &Path {
+        self.file.parent().unwrap_or(Path::new("."))
     }
 
     fn save(&self, data: &Data) -> std::io::Result<()> {

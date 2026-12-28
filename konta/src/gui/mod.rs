@@ -1,5 +1,7 @@
 //! Okno programu.
 mod forms;
+mod pixels;
+mod stats;
 mod theme;
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,11 +16,14 @@ use konta::manager::Manager;
 use konta::net;
 use konta::store::{AccountCfg, FarmMode, Store};
 
+use pixels::*;
+use stats::Shown;
 pub use theme::icon;
 use theme::*;
 
 #[derive(Clone, PartialEq)]
 enum Page {
+    Stats,
     Account(String),
     New,
     Game,
@@ -27,6 +32,7 @@ enum Page {
 #[derive(Clone, Copy, PartialEq)]
 enum Tab {
     Live,
+    Stats,
     Farm,
     Account,
 }
@@ -34,7 +40,8 @@ enum Tab {
 /// Wyniki prac robionych w tle, zeby okno nigdy nie stalo.
 enum Done {
     Toast(String, bool),
-    Proxy(Result<String, String>),
+    Opened(String, Result<(), String>),
+    Proxy(u64, Result<String, String>),
     Code(u64, auth::Code),
     Login(u64, Result<(String, String), String>),
     Memory(u64),
@@ -46,9 +53,23 @@ enum Login {
     Failed(String),
 }
 
+/// Test proxy: trwa albo ma wynik.
+enum Check {
+    Running,
+    Ready(Result<String, String>),
+}
+
 enum Ask {
     Delete(String),
     Close,
+    /// Wyjscie z formularza, w ktorym sa niezapisane zmiany.
+    Leave(Page),
+}
+
+enum Answer {
+    Yes,
+    Drop,
+    Stay,
 }
 
 pub struct App {
@@ -59,7 +80,8 @@ pub struct App {
     draft: AccountCfg,
     base: AccountCfg,
     show_password: bool,
-    proxy: Option<Result<String, String>>,
+    proxy: Option<Check>,
+    proxy_id: u64,
     login: Option<Login>,
     login_id: u64,
     login_stop: Arc<AtomicBool>,
@@ -67,10 +89,14 @@ pub struct App {
     toast: Option<(String, bool, Instant)>,
     ask: Option<Ask>,
     leaving: bool,
-    opening: Option<(String, Instant)>,
+    /// Konta, dla ktorych wlasnie wlacza sie gra.
+    opening: Vec<String>,
+    shown: Shown,
     memory: u64,
     total: u64,
     awake: bool,
+    /// Konta, o ktorych captchy juz dalismy znac.
+    captcha: Vec<String>,
     tx: Sender<Done>,
     rx: Receiver<Done>,
 }
@@ -103,6 +129,7 @@ pub fn start(cc: &eframe::CreationContext, store: Arc<Store>, door: std::net::Tc
         base: AccountCfg::default(),
         show_password: false,
         proxy: None,
+        proxy_id: 0,
         login: None,
         login_id: 0,
         login_stop: Arc::default(),
@@ -110,15 +137,17 @@ pub fn start(cc: &eframe::CreationContext, store: Arc<Store>, door: std::net::Tc
         toast: notice.map(|n| (n, true, Instant::now() + Duration::from_secs(12))),
         ask: None,
         leaving: false,
-        opening: None,
+        opening: Vec::new(),
+        shown: Shown::default(),
         memory: 0,
         total,
         awake: false,
+        captcha: Vec::new(),
         tx,
         rx,
     };
-    if let Some(first) = app.m.store.data().accounts.first() {
-        app.go(Page::Account(first.id.clone()));
+    if !app.m.store.data().accounts.is_empty() {
+        app.go(Page::Stats);
     }
     app
 }
@@ -137,10 +166,30 @@ impl App {
             // Zwykle wszystkie konta graja na tym samym serwerze.
             self.draft.server = last.server.clone();
             self.draft.mode = last.mode.clone();
+            self.base = self.draft.clone();
         }
-        (self.proxy, self.show_password) = (None, false);
+        self.forget_proxy();
+        self.show_password = false;
         self.say.clear();
         self.page = page;
+    }
+
+    /// Przejscie na zadanie uzytkownika. Niezapisane zmiany nie moga przepasc bez pytania.
+    fn visit(&mut self, page: Page) {
+        if page == self.page {
+            return;
+        }
+        if self.draft != self.base {
+            self.ask = Some(Ask::Leave(page));
+        } else {
+            self.go(page);
+        }
+    }
+
+    /// Wynik starego testu nie moze pokazac sie przy innym proxy.
+    fn forget_proxy(&mut self) {
+        self.proxy = None;
+        self.proxy_id += 1;
     }
 
     fn toast(&mut self, text: impl Into<String>, good: bool) {
@@ -158,11 +207,15 @@ impl App {
     fn receive(&mut self) {
         while let Ok(done) = self.rx.try_recv() {
             match done {
-                Done::Toast(text, good) => {
-                    self.opening = None;
-                    self.toast(text, good);
+                Done::Toast(text, good) => self.toast(text, good),
+                Done::Opened(id, r) => {
+                    self.opening.retain(|o| *o != id);
+                    match r {
+                        Ok(()) => self.toast("Gra się uruchamia i sama wejdzie na konto", true),
+                        Err(e) => self.toast(e, false),
+                    }
                 }
-                Done::Proxy(r) => self.proxy = Some(r),
+                Done::Proxy(id, r) if id == self.proxy_id => self.proxy = Some(Check::Ready(r)),
                 Done::Code(id, code) if id == self.login_id => self.login = Some(Login::Code(code)),
                 Done::Login(id, r) if id == self.login_id => match r {
                     Ok((key, name)) => {
@@ -174,6 +227,9 @@ impl App {
                 Done::Memory(b) => self.memory = b,
                 _ => {}
             }
+        }
+        if let Some(p) = self.m.store.problem() {
+            self.toast(p, false);
         }
         // Zmiany zrobione poza formularzem: farma sama sie zatrzymuje, a klucz premium odnawia sie przy kazdym wejsciu.
         if let Page::Account(id) = &self.page
@@ -193,6 +249,17 @@ impl App {
             d.port = now.port;
             self.base = now;
         }
+    }
+
+    /// Przy nowej captchy: komunikat i migajaca ikona na pasku Windows.
+    fn watch_captcha(&mut self, ctx: &Context) {
+        let accounts = self.m.store.data().accounts;
+        let now: Vec<String> = accounts.iter().filter(|a| self.view(&a.id).captcha).map(|a| a.id.clone()).collect();
+        if let Some(new) = accounts.iter().find(|a| now.contains(&a.id) && !self.captcha.contains(&a.id)) {
+            self.toast(format!("Konto {}: wymagana captcha", new.nick), false);
+            ctx.send_viewport_cmd(ViewportCommand::RequestUserAttention(UserAttentionType::Critical));
+        }
+        self.captcha = now;
     }
 
     fn stop_login(&mut self) {
@@ -220,7 +287,8 @@ impl App {
         });
     }
 
-    fn save(&mut self) {
+    /// false, gdy formularz wymaga poprawki.
+    fn save(&mut self) -> bool {
         match self.m.put(self.draft.clone()) {
             Ok(id) => {
                 let new = self.page == Page::New;
@@ -229,8 +297,12 @@ impl App {
                     self.tab = Tab::Live;
                 }
                 self.toast(if new { "Dodano konto. Teraz kliknij Uruchom" } else { "Zapisano" }, true);
+                true
             }
-            Err(e) => self.toast(e, false),
+            Err(e) => {
+                self.toast(e, false);
+                false
+            }
         }
     }
 
@@ -245,62 +317,68 @@ impl App {
         });
         ui.add_space(8.0);
         let accounts = self.m.store.data().accounts;
-        let views: Vec<View> = accounts.iter().map(|a| self.view(&a.id)).collect();
         Panel::bottom("dol").show_separator_line(false).frame(Frame::new()).show(ui, |ui| {
             ui.add_space(8.0);
-            let idle = views.iter().any(|v| v.status == Status::Stopped);
-            let busy = views.iter().any(|v| v.status != Status::Stopped);
-            let wide = |ui: &mut Ui, text, look| ui.vertical_centered_justified(|ui| button(ui, text, look)).inner;
-            if accounts.len() > 1 {
-                if ui.add_enabled_ui(idle, |ui| wide(ui, "Uruchom wszystkie", Look::Main)).inner.clicked() {
-                    self.m.start_all();
-                }
-                if ui.add_enabled_ui(busy, |ui| wide(ui, "Zatrzymaj wszystkie", Look::Plain)).inner.clicked() {
-                    self.m.stop_all();
-                }
+            if ui.vertical_centered_justified(|ui| button(ui, "+  Dodaj konto", Look::Soft)).inner.clicked() {
+                self.visit(Page::New);
             }
-            if self.row(ui, Page::Game, "Okno Minecrafta", if self.m.store.data().game.is_some() { "Gotowe do otwierania" } else { "Zapamiętaj swoją grę" }, None) {
-                self.go(Page::Game);
+            let note = if self.m.store.data().game.is_some() { "Gotowe do otwierania" } else { "Zapamiętaj swoją grę" };
+            if self.row(ui, Page::Game, "Okno Minecrafta", note, Mark::Art(&GRASS), "") {
+                self.visit(Page::Game);
             }
         });
-        ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 4.0;
-            for (a, v) in accounts.iter().zip(&views) {
-                let (word, color) = state_word(v);
-                let word = if v.status == Status::Online && a.farm.on && !v.open { v.farm_note.as_str() } else { word };
-                if self.row(ui, Page::Account(a.id.clone()), &a.nick, word, Some(color)) {
-                    self.go(Page::Account(a.id.clone()));
-                }
+        if !accounts.is_empty() {
+            if self.row(ui, Page::Stats, "Przegląd", "Statystyki wszystkich kont", Mark::Art(&CHART), "") {
+                self.visit(Page::Stats);
             }
             ui.add_space(6.0);
-            if ui.vertical_centered_justified(|ui| button(ui, "+  Dodaj konto", Look::Plain)).inner.clicked() {
-                self.go(Page::New);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().interact_size.y = 18.0;
+                ui.add_space(12.0);
+                ui.label(dim(format!("Konta ({})", accounts.len())));
+            });
+        }
+        ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            for a in &accounts {
+                let v = self.view(&a.id);
+                let (word, color) = state_word(&v);
+                let word = if v.detail.is_empty() { note(&v).unwrap_or(word) } else { word };
+                let pace = self.pace(&a.id).map_or(String::new(), |p| format!("{}/h", stats::whole(p)));
+                if self.row(ui, Page::Account(a.id.clone()), &a.nick, word, Mark::Face(color), &pace) {
+                    self.visit(Page::Account(a.id.clone()));
+                }
             }
         });
     }
 
-    fn row(&self, ui: &mut Ui, page: Page, name: &str, note: &str, dot: Option<Color32>) -> bool {
+    /// Pozycja listy: obrazek, nazwa, opis i po prawej jablka na godzine.
+    fn row(&self, ui: &mut Ui, page: Page, name: &str, note: &str, mark: Mark, right: &str) -> bool {
         let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::click());
         r.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
         let on = self.page == page;
-        if on || r.hovered() || r.has_focus() {
-            ui.painter().rect_filled(rect, 10, if on { HOVER } else { CARD });
+        let fill = if on { HOVER } else if r.hovered() || r.has_focus() { CARD } else { SIDE };
+        ui.painter().rect_filled(rect, 12, fill);
+        if on {
+            let bar = Rect::from_center_size(pos2(rect.left() + 1.5, rect.center().y), vec2(3.0, 24.0));
+            ui.painter().rect_filled(bar, 2, GREEN);
         }
-        let left = if dot.is_some() {
-            face(ui, Rect::from_center_size(pos2(rect.left() + 26.0, rect.center().y), vec2(32.0, 32.0)), name);
-            54.0
-        } else {
-            14.0
-        };
-        if let Some(c) = dot {
-            ui.painter().circle(pos2(rect.left() + 42.0, rect.center().y + 15.0), 6.0, c, Stroke::new(2.5, if on { HOVER } else { SIDE }));
+        let art = |size: f32| Rect::from_center_size(pos2(rect.left() + 28.0, rect.center().y), vec2(size, size));
+        match mark {
+            Mark::Face(state) => {
+                face(ui, art(32.0), name);
+                ui.painter().circle(pos2(rect.left() + 44.0, rect.center().y + 15.0), 6.0, state, Stroke::new(2.5, fill));
+            }
+            Mark::Art(a) => pixels(ui, art(24.0), a),
         }
-        let width = rect.width() - left - 10.0;
-        let line = |text: RichText| {
-            WidgetText::from(text).into_galley(ui, Some(TextWrapMode::Truncate), width, TextStyle::Body)
-        };
-        ui.painter().galley(pos2(rect.left() + left, rect.top() + 7.0), line(bold(name)), TEXT);
-        ui.painter().galley(pos2(rect.left() + left, rect.top() + 28.0), line(dim(note)), DIM);
+        let left = rect.left() + 56.0;
+        let right = ui.painter().layout_no_wrap(right.to_owned(), FontId::new(13.0, FontFamily::Name("gruby".into())), TEXT);
+        let gap = if right.is_empty() { 0.0 } else { right.size().x + 8.0 };
+        let line = |text: RichText, gap: f32| WidgetText::from(text).into_galley(ui, Some(TextWrapMode::Truncate), rect.right() - 10.0 - gap - left, TextStyle::Body);
+        let (title, below) = (line(bold(name), gap), line(dim(note), 0.0));
+        ui.painter().galley(pos2(left, rect.top() + 8.0), title, TEXT);
+        ui.painter().galley(pos2(left, rect.top() + 28.0), below, DIM);
+        ui.painter().galley(pos2(rect.right() - 10.0 - right.size().x, rect.top() + 9.0), right, TEXT);
         r.on_hover_cursor(CursorIcon::PointingHand).clicked()
     }
 
@@ -329,7 +407,11 @@ impl App {
                         }
                     });
                     let (word, color) = state_word(&v);
-                    let through = net::parse_proxy(&cfg.proxy).ok().flatten().map_or("bez proxy".into(), |p| format!("proxy {}", p.host));
+                    let through = match net::parse_proxy(&cfg.proxy) {
+                        Ok(None) => "bez proxy".into(),
+                        Ok(Some(p)) => format!("proxy {}", p.host),
+                        Err(_) => "proxy do poprawienia".into(),
+                    };
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
                         ui.label(RichText::new(word).color(color));
@@ -339,19 +421,22 @@ impl App {
             });
         });
         ui.add_space(6.0);
-        if !v.detail.is_empty() {
-            let color = if v.status == Status::Stopped { RED } else { AMBER };
+        let help = "Serwer sprawdza, czy gra człowiek. Kliknij „Otwórz w Minecrafcie” i przejdź captchę. Po zamknięciu gry konto wróci do pracy.";
+        let detail = if v.captcha { help } else { v.detail.as_str() };
+        if !detail.is_empty() {
+            let color = if v.captcha { ORANGE } else if v.status == Status::Stopped { RED } else { AMBER };
             Frame::new().fill(CARD).corner_radius(10).inner_margin(Margin::symmetric(14, 10)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.add(Label::new(RichText::new(&v.detail).color(color)).wrap().selectable(true));
+                ui.add(Label::new(RichText::new(detail).color(color)).wrap().selectable(true));
             });
         }
         ui.horizontal(|ui| {
-            choice(ui, &mut self.tab, &[(Tab::Live, "Podgląd"), (Tab::Farm, "Farma jabłek"), (Tab::Account, "Ustawienia konta")]);
+            choice(ui, &mut self.tab, &[(Tab::Live, "Podgląd"), (Tab::Stats, "Statystyki"), (Tab::Farm, "Farma jabłek"), (Tab::Account, "Ustawienia")]);
         });
         ui.add_space(2.0);
         match self.tab {
             Tab::Live => self.live(ui, id, &cfg, &v),
+            Tab::Stats => self.account_stats(ui, id),
             Tab::Farm => self.with_save(ui, |app, ui| app.farm_form(ui)),
             Tab::Account => self.with_save(ui, |app, ui| app.account_form(ui)),
         }
@@ -364,7 +449,7 @@ impl App {
             }
             return;
         }
-        let opening = self.opening.as_ref().is_some_and(|(i, _)| i == id);
+        let opening = self.opening.iter().any(|o| o == id);
         let ready = v.status == Status::Online && !v.open && !opening;
         let text = if v.open { "Otwarte w Minecrafcie" } else if opening { "Otwieram grę…" } else { "Otwórz w Minecrafcie" };
         // Najpierw przycisk otwierania: drugie, przypadkowe klikniecie w "Uruchom" nie zatrzyma konta.
@@ -374,14 +459,14 @@ impl App {
         }
         if open {
             if self.m.store.data().game.is_none() {
-                self.go(Page::Game);
+                self.visit(Page::Game);
                 return self.toast("Najpierw raz zapamiętaj swoją grę", false);
             }
-            self.opening = Some((id.to_owned(), Instant::now()));
+            self.opening.push(id.to_owned());
             let id = id.to_owned();
-            self.background(ui.ctx(), move |m| match m.open(&id) {
-                Ok(()) => Done::Toast("Gra się uruchamia i sama wejdzie na konto".into(), true),
-                Err(e) => Done::Toast(e, false),
+            self.background(ui.ctx(), move |m| {
+                let r = m.open(&id);
+                Done::Opened(id, r)
             });
         }
     }
@@ -390,18 +475,22 @@ impl App {
         let online = v.status == Status::Online;
         let or = |t: String| if online { t } else { "–".into() };
         let tiles = [
-            ("Życie", or(format!("{} / 20", v.health)), if online && v.health <= 6 { RED } else { TEXT }),
-            ("Głód", or(format!("{} / 20", v.food)), if online && v.food <= 6 { AMBER } else { TEXT }),
-            ("Pozycja", v.pos.map_or("–".into(), |p| format!("{} {} {}", p.0, p.1, p.2)), TEXT),
-            ("Gracze na serwerze", or(v.players.to_string()), TEXT),
+            ("Życie", or(format!("{} / 20", v.health)), if online && v.health <= 6 { RED } else { TEXT }, Some((&HEART, v.health))),
+            ("Głód", or(format!("{} / 20", v.food)), if online && v.food <= 6 { AMBER } else { TEXT }, Some((&MEAT, v.food))),
+            ("Pozycja", v.pos.map_or("–".into(), |p| format!("{} {} {}", p.0, p.1, p.2)), TEXT, None),
+            ("Gracze na serwerze", or(v.players.to_string()), TEXT, None),
         ];
         ui.columns(4, |c| {
-            for (ui, (name, value, color)) in c.iter_mut().zip(tiles) {
+            for (ui, (name, value, color, art)) in c.iter_mut().zip(tiles) {
                 card().inner_margin(Margin::symmetric(14, 11)).show(ui, |ui| {
                     ui.set_width(ui.available_width());
+                    ui.set_height(62.0);
                     ui.spacing_mut().item_spacing.y = 3.0;
                     ui.add(Label::new(dim(name)).truncate());
-                    ui.add(Label::new(bold(value).size(17.0).color(color)).truncate());
+                    ui.add(Label::new(bold(value).size(18.0).color(color)).truncate());
+                    if let Some((art, n)) = art {
+                        points(ui, art, if online { n } else { 0 });
+                    }
                 });
             }
         });
@@ -425,19 +514,16 @@ impl App {
                             (true, true) if v.open => "Czeka, bo konto jest otwarte w Minecrafcie".into(),
                             (true, true) => "Zaczyna".into(),
                         };
+                        ui.add(Label::new(RichText::new(note).color(DIM)).truncate());
                         let s = &v.stats;
-                        let hours = s.ticks as f64 / 72000.0;
-                        let mut line = note;
-                        if s.ticks > 0 {
-                            line += &format!("  •  liście {}  •  jabłka {}", s.cycles, s.apples);
-                            if hours > 0.02 && s.apples > 0 {
-                                line += &format!(" ({:.0} na godzinę)", s.apples as f64 / hours);
-                            }
+                        if s.ticks > 0 || s.sold > 0 {
+                            let mut parts = vec![format!("jabłka {}", stats::whole(s.apples as f64)), format!("liście {}", stats::whole(s.cycles as f64))];
+                            let pace = self.pace(id).map_or(String::new(), |p| format!("{} jabłek na godzinę. ", stats::whole(p)));
                             if s.sold > 0 {
-                                line += &format!("  •  wystawione staki {}", s.sold);
+                                parts.push(format!("wystawione staki {}", s.sold));
                             }
+                            ui.add(Label::new(format!("{pace}Od włączenia programu: {}", parts.join(", "))).truncate());
                         }
-                        ui.add(Label::new(RichText::new(line).color(DIM)).truncate());
                     });
                 });
             });
@@ -499,6 +585,7 @@ impl App {
                     if !new && button(ui, "Cofnij zmiany", Look::Plain).clicked() {
                         self.stop_login();
                         self.draft = self.base.clone();
+                        self.forget_proxy();
                     }
                     let (d, b) = (&self.draft, &self.base);
                     let moved = (&d.nick, &d.server, &d.proxy, d.premium) != (&b.nick, &b.server, &b.proxy, b.premium);
@@ -518,17 +605,25 @@ impl App {
 
     fn dialogs(&mut self, ctx: &Context) {
         let Some(ask) = &self.ask else { return };
-        let (title, text, yes) = match ask {
+        let (title, text, yes, look) = match ask {
             Ask::Delete(id) => {
                 let nick = self.m.store.account(id).map(|a| a.nick).unwrap_or_default();
-                (format!("Usunąć konto {nick}?"), "Zniknie z tej aplikacji razem z ustawieniami. Samo konto na serwerze zostaje.".to_owned(), "Usuń")
+                (format!("Usunąć konto {nick}?"), "Zniknie z tej aplikacji razem z ustawieniami i statystykami. Samo konto na serwerze zostaje.".to_owned(), "Usuń", Look::Danger)
             }
             Ask::Close => {
-                let n = self.m.running();
-                let who = if n == 1 { "1 konto jest teraz włączone".to_owned() } else { format!("Włączonych kont: {n}") };
-                ("Zamknąć program?".into(), format!("{who}. Po zamknięciu wyjdą z serwera."), "Zamknij i rozłącz")
+                let mut text = match self.m.running() {
+                    0 => String::new(),
+                    1 => "1 konto jest teraz włączone. Po zamknięciu wyjdzie z serwera. ".to_owned(),
+                    n => format!("Włączonych kont: {n}. Po zamknięciu wyjdą z serwera. "),
+                };
+                if self.draft != self.base {
+                    text += "Niezapisane zmiany przepadną.";
+                }
+                ("Zamknąć program?".into(), text, "Zamknij", Look::Danger)
             }
+            Ask::Leave(_) => ("Zapisać zmiany?".into(), "W tym formularzu są zmiany, których nie zapisano.".to_owned(), "Zapisz", Look::Main),
         };
+        let leave = matches!(ask, Ask::Leave(_));
         let mut answer = None;
         let modal = Modal::new(Id::unique("pytanie")).frame(card().inner_margin(22).stroke(Stroke::new(1.0, LINE))).show(ctx, |ui| {
             ui.set_width(380.0);
@@ -536,29 +631,37 @@ impl App {
             ui.add(Label::new(RichText::new(text).color(DIM)).wrap());
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                if button(ui, yes, Look::Danger).clicked() {
-                    answer = Some(true);
+                if button(ui, yes, look).clicked() {
+                    answer = Some(Answer::Yes);
                 }
-                if button(ui, "Zostaw", Look::Plain).clicked() {
-                    answer = Some(false);
+                if leave && button(ui, "Nie zapisuj", Look::Danger).clicked() {
+                    answer = Some(Answer::Drop);
+                }
+                if button(ui, if leave { "Wróć" } else { "Zostaw" }, Look::Plain).clicked() {
+                    answer = Some(Answer::Stay);
                 }
             });
         });
         if modal.should_close() {
-            answer = Some(false);
+            answer = Some(Answer::Stay);
         }
         let Some(answer) = answer else { return };
-        match self.ask.take() {
-            Some(Ask::Delete(id)) if answer => {
+        match (self.ask.take(), answer) {
+            (Some(Ask::Delete(id)), Answer::Yes) => {
                 self.m.remove(&id);
-                let next = self.m.store.data().accounts.first().map_or(Page::New, |a| Page::Account(a.id.clone()));
-                self.go(next);
+                self.go(if self.m.store.data().accounts.is_empty() { Page::New } else { Page::Stats });
                 self.toast("Usunięto konto", true);
             }
-            Some(Ask::Close) if answer => {
+            (Some(Ask::Close), Answer::Yes) => {
                 self.leaving = true;
                 ctx.send_viewport_cmd(ViewportCommand::Close);
             }
+            (Some(Ask::Leave(page)), Answer::Yes) => {
+                if self.save() {
+                    self.go(page);
+                }
+            }
+            (Some(Ask::Leave(page)), Answer::Drop) => self.go(page),
             _ => {}
         }
     }
@@ -572,7 +675,7 @@ impl App {
         }
         ctx.request_repaint_after(left);
         let color = if *good { GREEN } else { RED };
-        let area = Area::new(Id::unique("komunikat")).anchor(Align2::CENTER_TOP, [129.0, 14.0]).order(Order::Tooltip);
+        let area = Area::new(Id::unique("komunikat")).anchor(Align2::CENTER_TOP, [132.0, 14.0]).order(Order::Tooltip);
         let r = area.show(ctx, |ui| {
             Frame::new().fill(HOVER).stroke(Stroke::new(1.0, color)).corner_radius(10).inner_margin(Margin::symmetric(16, 12)).show(ui, |ui| {
                 ui.set_max_width(420.0);
@@ -588,20 +691,22 @@ impl App {
 impl eframe::App for App {
     fn logic(&mut self, ctx: &Context, _: &mut eframe::Frame) {
         self.receive();
+        self.watch_captcha(ctx);
         let running = self.m.running() > 0;
         if running != self.awake {
             self.awake = running;
             keep_awake(running);
         }
-        if ctx.input(|i| i.viewport().close_requested()) && running && !self.leaving {
+        if ctx.input(|i| i.viewport().close_requested()) && (running || self.draft != self.base) && !self.leaving {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             self.ask = Some(Ask::Close);
         }
     }
 
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
-        Panel::left("lista").exact_size(258.0).resizable(false).show_separator_line(false).frame(Frame::new().fill(SIDE).inner_margin(14)).show(ui, |ui| self.sidebar(ui));
+        Panel::left("lista").exact_size(264.0).resizable(false).show_separator_line(false).frame(Frame::new().fill(SIDE).inner_margin(14)).show(ui, |ui| self.sidebar(ui));
         CentralPanel::default().frame(Frame::new().fill(BG).inner_margin(Margin::symmetric(24, 20))).show(ui, |ui| match self.page.clone() {
+            Page::Stats => self.overview(ui),
             Page::Account(id) => self.account(ui, &id),
             Page::New => self.new_account(ui),
             Page::Game => self.game(ui),
@@ -617,8 +722,24 @@ impl eframe::App for App {
     }
 }
 
+/// Obrazek po lewej stronie wiersza.
+enum Mark {
+    Art(&'static [&'static str; 8]),
+    /// Twarz konta z kropka stanu.
+    Face(Color32),
+}
+
+/// Co konto wlasnie robi albo dlaczego nie dziala.
+fn note(v: &View) -> Option<&str> {
+    if !v.detail.is_empty() {
+        return Some(&v.detail);
+    }
+    (v.status == Status::Online && !v.open && !v.captcha && !v.farm_note.is_empty()).then_some(&v.farm_note)
+}
+
 fn state_word(v: &View) -> (&'static str, Color32) {
     match v.status {
+        Status::Online if v.captcha => ("Wymagana captcha", ORANGE),
         Status::Online if v.open => ("Otwarte w Minecrafcie", GREEN),
         Status::Online => ("Na serwerze", GREEN),
         Status::Connecting => ("Łączy się", AMBER),

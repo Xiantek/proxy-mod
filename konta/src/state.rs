@@ -82,6 +82,7 @@ pub struct Bag {
 #[derive(Default)]
 pub struct Window {
     pub id: i64,
+    pub title: Val,
     open: Raw,
     pub bag: Bag,
     /// Serwer przyslal juz zawartosc.
@@ -197,6 +198,15 @@ impl State {
             food: 20,
             ..Default::default()
         };
+    }
+
+    /// Ramki z mapami tuz przy postaci.
+    pub fn maps_near(&self) -> bool {
+        // Id ramki i swiecacej ramki w 1.21.11.
+        let frame = |e: &Entity| [60, 73].contains(&e.spawn.get("type").int());
+        let me = &self.me.pos;
+        let near = |e: &Entity| Vec3::new(e.spawn.get("x").num() - me.x, e.spawn.get("y").num() - me.y, e.spawn.get("z").num() - me.z).len() < 8.0;
+        !self.maps.is_empty() && self.entities.values().any(|e| frame(e) && near(e))
     }
 
     pub fn entity_id(&self) -> i64 {
@@ -642,7 +652,7 @@ impl State {
             }
             // ekwipunek i skrzynki
             "open_window" => {
-                self.window = Some(Window { id: p.get("windowId").int(), open: raw.clone(), bag: Bag::default(), filled: false });
+                self.window = Some(Window { id: p.get("windowId").int(), title: p.get("windowTitle").clone(), open: raw.clone(), bag: Bag::default(), filled: false });
             }
             "close_window" => {
                 if self.window.as_ref().is_some_and(|w| w.id == p.get("windowId").int()) {

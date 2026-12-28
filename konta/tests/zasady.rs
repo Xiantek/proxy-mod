@@ -140,3 +140,13 @@ fn zapis_kont() {
     assert_eq!((a.nick.as_str(), a.farm.delay, a.farm.repair_command.as_str(), a.reconnect, a.farm.eat), ("Stary", 40, "/napraw", false, true));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn nieczytelne_proxy_nie_wlacza_polaczenia_bez_proxy() {
+    let dir = std::env::temp_dir().join(format!("konta-proxy-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("konta.json"), r#"{"accounts":[{"id":"k1","nick":"Ala123","server":"a.pl","proxy":"dpapi:zle"}]}"#).unwrap();
+    let store = Store::open(&dir, None).unwrap();
+    assert!(konta::net::parse_proxy(&store.account("k1").unwrap().proxy).is_err());
+    std::fs::remove_dir_all(dir).unwrap();
+}

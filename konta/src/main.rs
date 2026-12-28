@@ -37,7 +37,7 @@ fn run() -> Result<(), String> {
     let old = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.join("dane").join("konta.json")));
     let store = Arc::new(Store::open(&data_dir(), old.as_deref())?);
     let options = eframe::NativeOptions {
-        viewport: eframe::egui::ViewportBuilder::default().with_title("Konta Minecraft").with_inner_size([1080.0, 680.0]).with_min_inner_size([900.0, 560.0]).with_icon(gui::icon()),
+        viewport: eframe::egui::ViewportBuilder::default().with_title("Konta Minecraft").with_inner_size([1180.0, 740.0]).with_min_inner_size([940.0, 600.0]).with_icon(gui::icon()),
         centered: true,
         ..Default::default()
     };

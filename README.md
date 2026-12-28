@@ -56,8 +56,15 @@ jako zwykłego Minecrafta, a po zamknięciu okna gra dalej w tle. Ma wbudowaną 
 Farma jabłek: otwórz konto, weź nożyce do slotu 1, jedzenie do slotu 2, liście do pozostałych, wyceluj w miejsce na
 liście i zamknij okno gry. Potem włącz **Farmę jabłek**. Skrzynki stoją po lewej i po prawej na wysokości celownika.
 
+**Przegląd** pokazuje wszystkie konta naraz: jabłka na godzinę, sumę jabłek, liście, wystawione staki i czas farmienia
+z ostatniej godziny, 6 godzin, doby albo tygodnia. Na wykresie każde konto ma swoją linię (naraz do 8 kont, wybierasz je
+kolorowymi kwadratami w tabeli). To samo dla jednego konta jest w jego zakładce **Statystyki**. Statystyki zostają po
+zamknięciu programu, w `%APPDATA%\Konta Minecraft\statystyki.json`.
+
 ### Co warto wiedzieć
 
+- Gdy serwer pokaże captchę, konto dostaje pomarańczową kropkę i napis **Wymagana captcha**, a farma czeka. Program jej nie
+  rozwiązuje: kliknij **Otwórz w Minecrafcie** i przejdź ją, a po zamknięciu gry konto wróci do pracy.
 - Gdy proxy nie działa, konto się nie łączy. Nigdy nie wchodzi wtedy ze zwykłym IP.
 - Konto premium loguje się i zgłasza wejście na serwer przez swoje proxy, więc działa też na serwerach
   z `prevent-proxy-connections=true`, o ile proxy ma jedno stałe IP.

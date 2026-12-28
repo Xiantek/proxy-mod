@@ -4,7 +4,7 @@ use konta::net;
 use konta::store::FarmMode;
 
 use super::theme::*;
-use super::{App, Ask, Done, Login, Page};
+use super::{App, Ask, Check, Done, Login, Page};
 
 fn number(ui: &mut Ui, value: &mut u32, range: std::ops::RangeInclusive<u32>, suffix: &str) {
     ui.add(DragValue::new(value).range(range).suffix(suffix).speed(0.3));
@@ -66,7 +66,7 @@ impl App {
                             paste(ui, &r);
                         }
                         if click || r.changed() {
-                            self.proxy = None;
+                            self.forget_proxy();
                         }
                     });
                 });
@@ -75,14 +75,20 @@ impl App {
                 let on = !self.draft.proxy.trim().is_empty();
                 if ui.add_enabled_ui(on, |ui| button(ui, "Sprawdź proxy", Look::Plain)).inner.clicked() {
                     let proxy = self.draft.proxy.clone();
-                    self.proxy = Some(Err("Sprawdzam…".into()));
+                    self.forget_proxy();
+                    self.proxy = Some(Check::Running);
+                    let id = self.proxy_id;
                     self.background(ui.ctx(), move |_| {
-                        Done::Proxy(net::test_proxy(&proxy).map(|(ip, ms)| format!("Działa. Serwer zobaczy IP {ip} ({ms} ms)")).map_err(|e| e.msg))
+                        Done::Proxy(id, net::test_proxy(&proxy).map(|(ip, ms)| format!("Działa. Serwer zobaczy IP {ip} ({ms} ms)")).map_err(|e| e.msg))
                     });
                 }
                 match &self.proxy {
-                    Some(Ok(t)) => drop(ui.label(RichText::new(t).color(GREEN))),
-                    Some(Err(t)) => drop(ui.label(RichText::new(t).color(AMBER))),
+                    Some(Check::Running) => {
+                        ui.add(Spinner::new().size(18.0));
+                        ui.label(RichText::new("Sprawdzam…").color(DIM));
+                    }
+                    Some(Check::Ready(Ok(t))) => drop(ui.label(RichText::new(t).color(GREEN))),
+                    Some(Check::Ready(Err(t))) => drop(ui.label(RichText::new(t).color(RED))),
                     None => {}
                 }
             });

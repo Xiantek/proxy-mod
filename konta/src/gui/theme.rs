@@ -2,16 +2,17 @@
 use eframe::egui::*;
 use std::sync::Arc;
 
-pub const BG: Color32 = Color32::from_rgb(0x17, 0x19, 0x1e);
-pub const SIDE: Color32 = Color32::from_rgb(0x11, 0x12, 0x16);
-pub const CARD: Color32 = Color32::from_rgb(0x1f, 0x22, 0x29);
-pub const FIELD: Color32 = Color32::from_rgb(0x13, 0x15, 0x19);
-pub const LINE: Color32 = Color32::from_rgb(0x30, 0x34, 0x3e);
-pub const HOVER: Color32 = Color32::from_rgb(0x2a, 0x2e, 0x37);
+pub const BG: Color32 = Color32::from_rgb(0x11, 0x13, 0x18);
+pub const SIDE: Color32 = Color32::from_rgb(0x0b, 0x0c, 0x10);
+pub const CARD: Color32 = Color32::from_rgb(0x1a, 0x1d, 0x23);
+pub const FIELD: Color32 = Color32::from_rgb(0x0e, 0x10, 0x14);
+pub const LINE: Color32 = Color32::from_rgb(0x2e, 0x33, 0x3e);
+pub const HOVER: Color32 = Color32::from_rgb(0x26, 0x2a, 0x33);
 pub const TEXT: Color32 = Color32::from_rgb(0xec, 0xed, 0xf0);
 pub const DIM: Color32 = Color32::from_rgb(0x9a, 0xa1, 0xae);
 pub const GREEN: Color32 = Color32::from_rgb(0x5f, 0xd0, 0x7f);
 pub const AMBER: Color32 = Color32::from_rgb(0xf0, 0xb4, 0x4c);
+pub const ORANGE: Color32 = Color32::from_rgb(0xff, 0x8c, 0x2e);
 pub const RED: Color32 = Color32::from_rgb(0xf2, 0x6d, 0x6d);
 
 pub fn setup(ctx: &Context) {
@@ -43,7 +44,7 @@ pub fn setup(ctx: &Context) {
             (Small, FontId::proportional(12.5)),
             (Body, FontId::proportional(14.5)),
             (Button, FontId::proportional(14.5)),
-            (Heading, FontId::new(22.0, FontFamily::Name("gruby".into()))),
+            (Heading, FontId::new(26.0, FontFamily::Name("gruby".into()))),
             (Monospace, FontId::monospace(14.0)),
         ]
         .into();
@@ -83,13 +84,15 @@ pub fn dim(text: impl Into<String>) -> RichText {
 }
 
 pub fn card() -> Frame {
-    Frame::new().fill(CARD).corner_radius(12).inner_margin(16)
+    Frame::new().fill(CARD).stroke(Stroke::new(1.0, Color32::from_rgb(0x24, 0x28, 0x31))).corner_radius(14).inner_margin(16)
 }
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Look {
     /// Najwazniejsza czynnosc na ekranie.
     Main,
+    /// Ta sama czynnosc powtorzona w kazdym wierszu listy.
+    Soft,
     Plain,
     Danger,
 }
@@ -97,8 +100,9 @@ pub enum Look {
 pub fn button(ui: &mut Ui, text: &str, look: Look) -> Response {
     let (fill, line, color) = match look {
         Look::Main => (GREEN, GREEN, Color32::from_rgb(0x0c, 0x1f, 0x12)),
-        Look::Plain => (CARD, LINE, TEXT),
-        Look::Danger => (CARD, LINE, RED),
+        Look::Soft => (Color32::from_rgb(0x1b, 0x33, 0x25), Color32::from_rgb(0x2b, 0x50, 0x39), GREEN),
+        Look::Plain => (HOVER, Color32::from_rgb(0x38, 0x3e, 0x4a), TEXT),
+        Look::Danger => (Color32::from_rgb(0x33, 0x1d, 0x20), Color32::from_rgb(0x55, 0x2e, 0x32), RED),
     };
     let b = Button::new(bold(text).color(color).size(14.0)).fill(fill).stroke(Stroke::new(1.0, line)).corner_radius(9);
     let r = ui.add(b.min_size(vec2(0.0, 36.0)));
@@ -108,23 +112,35 @@ pub fn button(ui: &mut Ui, text: &str, look: Look) -> Response {
     r.on_hover_cursor(CursorIcon::PointingHand)
 }
 
-/// Wlacznik. Caly wiersz razem z napisem jest klikalny.
+/// Sam przelacznik, w podanym miejscu.
+pub fn knob(ui: &mut Ui, rect: Rect, on: &mut bool, text: &str) -> Response {
+    let id = ui.next_auto_id();
+    ui.skip_ahead_auto_ids(1);
+    let mut r = ui.interact(rect.expand(4.0), id, Sense::click());
+    if r.clicked() {
+        *on = !*on;
+        r.mark_changed();
+    }
+    r.widget_info(|| WidgetInfo::selected(Role::Switch, ui.is_enabled(), *on, text));
+    let t = ui.ctx().animate_bool_responsive(r.id, *on);
+    ui.painter().rect_filled(rect, 11, Color32::from_rgb(0x3b, 0x41, 0x4e).lerp_to_gamma(GREEN, t));
+    if r.has_focus() {
+        ui.painter().rect_stroke(rect.expand(2.0), 13, Stroke::new(1.5, GREEN), StrokeKind::Outside);
+    }
+    ui.painter().circle_filled(pos2(lerp(rect.left() + 11.0..=rect.right() - 11.0, t), rect.center().y), 8.0, Color32::WHITE);
+    r.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// Wlacznik z napisem. Caly wiersz jest klikalny.
 pub fn switch(ui: &mut Ui, on: &mut bool, text: &str) -> Response {
     ui.horizontal(|ui| {
-        let (rect, mut r) = ui.allocate_exact_size(vec2(38.0, 22.0), Sense::click());
-        let label = ui.add(Label::new(text).sense(Sense::click()).wrap());
-        if r.clicked() || label.clicked() {
+        let (rect, _) = ui.allocate_exact_size(vec2(38.0, 22.0), Sense::hover());
+        let mut r = knob(ui, rect, on, text);
+        if ui.add(Label::new(text).sense(Sense::click()).wrap()).on_hover_cursor(CursorIcon::PointingHand).clicked() {
             *on = !*on;
             r.mark_changed();
         }
-        r.widget_info(|| WidgetInfo::selected(Role::Switch, ui.is_enabled(), *on, text));
-        let t = ui.ctx().animate_bool_responsive(r.id, *on);
-        ui.painter().rect_filled(rect, 11, LINE.lerp_to_gamma(GREEN, t));
-        if r.has_focus() {
-            ui.painter().rect_stroke(rect.expand(2.0), 13, Stroke::new(1.5, GREEN), StrokeKind::Outside);
-        }
-        ui.painter().circle_filled(pos2(lerp(rect.left() + 11.0..=rect.right() - 11.0, t), rect.center().y), 8.0, Color32::WHITE);
-        r.on_hover_cursor(CursorIcon::PointingHand)
+        r
     })
     .inner
 }
@@ -137,7 +153,8 @@ pub fn choice<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &s
             for (v, text) in options {
                 let on = value == v;
                 let color = if on { TEXT } else { DIM };
-                let b = Button::new(RichText::new(*text).color(color)).fill(if on { HOVER } else { FIELD }).stroke(Stroke::NONE).corner_radius(8);
+                let text = if on { bold(*text) } else { RichText::new(*text) };
+                let b = Button::new(text.color(color)).fill(if on { Color32::from_rgb(0x2d, 0x32, 0x3d) } else { FIELD }).stroke(Stroke::NONE).corner_radius(8);
                 if ui.add(b.min_size(vec2(0.0, 32.0))).on_hover_cursor(CursorIcon::PointingHand).clicked() {
                     *value = *v;
                 }

@@ -5,7 +5,7 @@
 ## Instalacja
 
 1. Zainstaluj [Fabric Loader](https://fabricmc.net/use/installer/) dla Minecrafta 1.21.11.
-2. Pobierz [`proxy-mod-1.2.0+1.21.11.jar`](download/proxy-mod-1.2.0%2B1.21.11.jar) i wrzuć go do folderu `.minecraft/mods`. Fabric API nie jest potrzebne.
+2. Pobierz [`proxy-mod-1.3.0+1.21.11.jar`](download/proxy-mod-1.3.0%2B1.21.11.jar) i wrzuć go do folderu `.minecraft/mods`. Fabric API nie jest potrzebne.
 
 ## Użycie
 
@@ -18,6 +18,14 @@
    oraz czas połączenia.
 
 Zmiana działa od następnego połączenia z serwerem.
+
+## Tryb lekki (kilka okien naraz)
+
+**Tryb wieloosobowy**, przycisk **Tryb lekki** w prawym górnym rogu. Włącza się go osobno w każdej instancji gry.
+
+- Obniża grafikę (m.in. zasięg 3, 30 FPS, bez chmur i cieni). Po wyłączeniu trybu wracają poprzednie ustawienia.
+- Okno, którego nie używasz, odświeża obraz raz na sekundę, a zminimalizowane raz na 10 sekund. Gra w nim działa dalej
+  w normalnym tempie i nie otwiera sama menu.
 
 ## Co warto wiedzieć
 

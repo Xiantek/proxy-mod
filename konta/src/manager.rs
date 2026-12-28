@@ -9,7 +9,7 @@ use crate::engine::{self, Cmd, Handle, Notify, PACK_PORT, Status};
 use crate::history::{History, minute};
 use crate::launch;
 use crate::net::{self, Fail, Net};
-use crate::store::{AccountCfg, FIRST_PORT, Store};
+use crate::store::{AccountCfg, FIRST_PORT, FarmCfg, Store};
 
 /// Serwery ograniczaja wejscia z jednego adresu do jednego na kilka sekund.
 const STAGGER: Duration = Duration::from_secs(5);
@@ -169,18 +169,16 @@ impl Manager {
         }
     }
 
-    /// Te same ustawienia farmy na pozostalych kontach. Wlaczenie i tryb zostaja, jak byly.
-    pub fn copy_farm(&self, id: &str) {
-        let Some(from) = self.store.account(id) else { return };
-        let others: Vec<String> = self.store.data().accounts.into_iter().map(|a| a.id).filter(|a| a != id).collect();
-        for other in others {
-            self.store.update(&other, |c| {
-                let (on, mode) = (c.farm.on, c.farm.mode);
-                c.farm = from.farm.clone();
-                (c.farm.on, c.farm.mode) = (on, mode);
-            });
-            self.push(&other);
-        }
+    /// Te same ustawienia farmy na podanych kontach. Wlaczenie farmy zostaje, jak bylo.
+    pub fn set_farm(&self, ids: &[String], farm: &FarmCfg) {
+        let mut farm = farm.clone();
+        farm.fix();
+        self.store.change(|d| {
+            for a in d.accounts.iter_mut().filter(|a| ids.contains(&a.id)) {
+                a.farm = FarmCfg { on: a.farm.on, ..farm.clone() };
+            }
+        });
+        ids.iter().for_each(|id| self.push(id));
     }
 
     pub fn capture(&self) -> Result<(), String> {
@@ -201,6 +199,7 @@ impl Manager {
         }
         let data = self.store.data();
         let game = data.game.ok_or("Najpierw zapamiętaj grę na stronie Minecraft")?;
+        launch::apple_bot(&game, &cfg.farm);
         launch::open(&game, cfg.port, data.ram)
     }
 

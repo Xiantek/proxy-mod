@@ -25,7 +25,6 @@ pub struct FarmCfg {
     pub mode: FarmMode,
     pub turbo: bool,
     pub delay: u32,
-    pub auto_stop: bool,
     pub eat: bool,
     pub hunger: i64,
     /// 0 nic, 1 komenda, 2 nozyce z zelaza
@@ -51,7 +50,6 @@ impl Default for FarmCfg {
             mode: FarmMode::Farma,
             turbo: true,
             delay: 2,
-            auto_stop: true,
             eat: true,
             hunger: 14,
             repair: 1,
@@ -72,7 +70,7 @@ impl Default for FarmCfg {
 }
 
 impl FarmCfg {
-    fn fix(&mut self) {
+    pub fn fix(&mut self) {
         self.delay = self.delay.clamp(1, 40);
         self.hunger = self.hunger.clamp(1, 19);
         self.repair = self.repair.min(2);
@@ -84,6 +82,16 @@ impl FarmCfg {
             *c = c.trim().chars().take(100).collect();
         }
     }
+}
+
+/// Gdzie stoi postac przy farmieniu i dokad patrzy.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Aim {
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
+    pub yaw: f64,
+    pub pitch: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -103,6 +111,7 @@ pub struct AccountCfg {
     /// Klucz do odnawiania logowania Microsoft.
     pub token: String,
     pub farm: FarmCfg,
+    pub aim: Option<Aim>,
 }
 
 impl Default for AccountCfg {
@@ -120,6 +129,7 @@ impl Default for AccountCfg {
             reconnect: true,
             token: String::new(),
             farm: FarmCfg::default(),
+            aim: None,
         }
     }
 }
@@ -283,7 +293,7 @@ impl Store {
                 d.accounts.push(c.clone());
             } else {
                 let old = d.accounts.iter_mut().find(|a| a.id == c.id).ok_or("Nie ma już takiego konta")?;
-                c.port = old.port;
+                (c.port, c.aim) = (old.port, old.aim);
                 *old = c.clone();
             }
             Ok(c)

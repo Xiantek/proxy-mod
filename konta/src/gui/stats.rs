@@ -438,7 +438,7 @@ impl App {
                         ui.painter().galley(pos2(rect.left() + 24.0, rect.center().y - name.size().y / 2.0), name, TEXT);
                     }
                     if !self.shown.hidden.is_empty() {
-                        ui.label(dim(format!("Na wykresie {} z {} kont. Wybierz je kwadratami w tabeli.", lines.len(), accounts.len())));
+                        ui.label(dim(format!("Na wykresie {} z {} kont. Wybierz je kółkami w tabeli.", lines.len(), accounts.len())));
                     }
                 });
                 chart(ui, 250.0, &span, &lines, self.shown.measure);
@@ -447,10 +447,24 @@ impl App {
         });
     }
 
-    /// Wiersz na konto: klikniecie otwiera konto, kolorowy kwadrat pokazuje je na wykresie.
+    /// Wiersz na konto: klikniecie otwiera konto, kwadrat je zaznacza, a kolorowe kolko pokazuje je na wykresie.
     fn table(&mut self, ui: &mut Ui, accounts: &[AccountCfg], views: &[View], sums: &[Sum]) {
         const ROW: f32 = 54.0;
         let mut open = None;
+        self.picked.retain(|id| accounts.iter().any(|a| a.id == *id));
+        let all = self.picked.len() == accounts.len();
+        ui.add_space(2.0);
+        ui.horizontal(|ui| {
+            if button(ui, if all { "Odznacz wszystkie" } else { "Zaznacz wszystkie" }, Look::Plain).clicked() {
+                self.picked = if all { Vec::new() } else { accounts.iter().map(|a| a.id.clone()).collect() };
+            }
+            let some = !self.picked.is_empty();
+            if ui.add_enabled_ui(some, |ui| button(ui, "Ustawienia jabłek dla zaznaczonych", Look::Soft)).inner.clicked() {
+                // W kolejnosci z listy, a nie klikania.
+                open = Some(Page::Many(accounts.iter().map(|a| &a.id).filter(|id| self.picked.contains(id)).cloned().collect()));
+            }
+            ui.label(RichText::new(if some { format!("Zaznaczone: {} z {}", self.picked.len(), accounts.len()) } else { "Zaznacz konta w tabeli".into() }).color(DIM));
+        });
         card().inner_margin(Margin::symmetric(8, 8)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 2.0;
@@ -463,7 +477,7 @@ impl App {
             };
             let small = FontId::proportional(12.5);
             let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
-            ui.painter().text(pos2(head.left() + 38.0, head.center().y), Align2::LEFT_CENTER, "Konto", small.clone(), DIM);
+            ui.painter().text(pos2(head.left() + 82.0, head.center().y), Align2::LEFT_CENTER, "Konto", small.clone(), DIM);
             for (name, right) in &columns {
                 ui.painter().text(pos2(head.right() - right, head.center().y), Align2::RIGHT_CENTER, *name, small.clone(), DIM);
             }
@@ -480,22 +494,37 @@ impl App {
                 }
                 let middle = rect.center().y;
                 let color = self.shown.color(&a.id);
-                let mark = Rect::from_center_size(pos2(rect.left() + 18.0, middle), Vec2::splat(14.0));
-                let m = ui.interact(mark.expand(8.0), ui.scope_id().with(("na wykresie", &a.id)), Sense::click());
+                let empty = Stroke::new(1.5, Color32::from_rgb(0x55, 0x5c, 0x6a));
+                let pick = Rect::from_center_size(pos2(rect.left() + 20.0, middle), Vec2::splat(18.0));
+                let on = self.picked.contains(&a.id);
+                let p = ui.interact(pick.expand2(vec2(9.0, 16.0)), ui.scope_id().with(("zaznacz", &a.id)), Sense::click());
+                p.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, on, format!("Zaznacz {}", a.nick)));
+                if on {
+                    ui.painter().rect_filled(pick, 5, GREEN);
+                    let c = pick.center();
+                    ui.painter().line(vec![c + vec2(-4.5, 0.0), c + vec2(-1.0, 3.5), c + vec2(4.5, -3.5)], Stroke::new(2.0, Color32::from_rgb(0x0c, 0x1f, 0x12)));
+                } else {
+                    ui.painter().rect_stroke(pick, 5, if p.hovered() { Stroke::new(1.5, GREEN) } else { empty }, StrokeKind::Inside);
+                }
+                if p.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                    if on { self.picked.retain(|id| *id != a.id) } else { self.picked.push(a.id.clone()) }
+                }
+                let mark = Rect::from_center_size(pos2(rect.left() + 52.0, middle), Vec2::splat(12.0));
+                let m = ui.interact(mark.expand2(vec2(8.0, 16.0)), ui.scope_id().with(("na wykresie", &a.id)), Sense::click());
                 match color {
-                    Some(c) => drop(ui.painter().rect_filled(mark, 4, c)),
-                    None => drop(ui.painter().rect_stroke(mark, 4, Stroke::new(1.5, Color32::from_rgb(0x55, 0x5c, 0x6a)), StrokeKind::Inside)),
+                    Some(c) => drop(ui.painter().circle_filled(mark.center(), 6.0, c)),
+                    None => drop(ui.painter().circle_stroke(mark.center(), 5.5, empty)),
                 }
                 m.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, color.is_some(), format!("{} na wykresie", a.nick)));
                 if m.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(if color.is_some() { "Ukryj na wykresie" } else { "Pokaż na wykresie" }).clicked() && !self.shown.toggle(&a.id) {
                     self.toast("Na wykresie mieści się 8 kont. Ukryj najpierw inne", false);
                 }
-                face(ui, Rect::from_center_size(pos2(rect.left() + 58.0, middle), Vec2::splat(32.0)), &a.nick);
-                let left = rect.left() + 86.0;
+                face(ui, Rect::from_center_size(pos2(rect.left() + 88.0, middle), Vec2::splat(32.0)), &a.nick);
+                let left = rect.left() + 114.0;
                 let width = rect.right() - columns[0].1 - 66.0 - left;
                 let fit = |text: RichText| WidgetText::from(text).into_galley(ui, Some(TextWrapMode::Truncate), width.max(60.0), TextStyle::Body);
                 let (word, tone) = state_word(v);
-                let tone = if v.status == Status::Online && !a.farm.on && note(v).is_some() { AMBER } else { tone };
+                let tone = if v.status == Status::Online && !v.open && v.farm_trouble { AMBER } else { tone };
                 ui.painter().galley(pos2(left, rect.top() + 8.0), fit(bold(&a.nick)), TEXT);
                 ui.painter().galley(pos2(left, rect.top() + 29.0), fit(RichText::new(note(v).unwrap_or(word)).small().color(tone)), tone);
                 let farms = a.farm.mode == FarmMode::Farma || s.ticks > 0;

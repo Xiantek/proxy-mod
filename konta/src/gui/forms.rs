@@ -201,11 +201,10 @@ impl App {
                 field(ui, "Naprawa nożyc", "", |ui| choice(ui, &mut f.repair, &[(0, "Nie naprawiaj"), (1, "Komendą"), (2, "Rób nowe z żelaza")]));
                 when(ui, f.repair == 1, |ui| field(ui, "Komenda naprawy", "", |ui| drop(input(ui, &mut f.repair_command, "/repair"))));
                 switch(ui, &mut f.eat, "Jedz, gdy konto jest głodne (jedzenie w pasku)");
-                switch(ui, &mut f.auto_stop, "Zatrzymaj farmę, gdy skończą się nożyce albo liście");
                 switch(ui, &mut f.sell_along, "Sprzedawaj jabłka w trakcie farmienia");
             });
             section(ui, "Skrzynki obok konta", |ui| {
-                switch(ui, &mut f.restock, "Bierz liście ze skrzynki");
+                switch(ui, &mut f.restock, "Bierz liście i nożyce ze skrzynki");
                 switch(ui, &mut f.dump, "Odkładaj jabłka do skrzynki");
                 when(ui, f.dump, |ui| field(ui, "Odkładaj co tyle liści", "", |ui| number(ui, &mut f.dump_cycles, 10..=100_000, "")));
                 if f.dump || f.restock {
@@ -227,11 +226,18 @@ impl App {
                 }
             });
         }
-        let id = self.base.id.clone();
-        if self.m.store.data().accounts.len() > 1 && self.draft == self.base && button(ui, "Skopiuj te ustawienia farmy na pozostałe konta", Look::Plain).clicked() {
-            self.m.copy_farm(&id);
-            self.toast("Skopiowano na pozostałe konta", true);
+    }
+
+    /// Jedne ustawienia farmy dla wszystkich zaznaczonych kont.
+    pub fn many(&mut self, ui: &mut Ui, ids: &[String]) {
+        let names: Vec<String> = self.m.store.data().accounts.into_iter().filter(|a| ids.contains(&a.id)).map(|a| a.nick).collect();
+        ui.heading("Ustawienia jabłek");
+        ui.add(Label::new(RichText::new(format!("Zaznaczone konta ({}): {}", names.len(), names.join(", "))).color(DIM)).truncate());
+        if let Some(first) = names.first().filter(|_| names.len() > 1) {
+            ui.add(Label::new(dim(format!("Na początku widać ustawienia konta {first}. Po zapisaniu dostaną je wszystkie zaznaczone."))).wrap());
         }
+        ui.add_space(6.0);
+        self.with_save(ui, |app, ui| app.farm_form(ui));
     }
 
     pub fn game(&mut self, ui: &mut Ui) {

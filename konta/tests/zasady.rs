@@ -150,3 +150,21 @@ fn nieczytelne_proxy_nie_wlacza_polaczenia_bez_proxy() {
     assert!(konta::net::parse_proxy(&store.account("k1").unwrap().proxy).is_err());
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn apple_bot_w_grze_dostaje_szybkosc_z_aplikacji() {
+    let dir = std::env::temp_dir().join(format!("konta-gra-{}", std::process::id()));
+    let file = dir.join("config/BK-Mods/BK-Apple/config.json");
+    let game = konta::store::SavedGame { exe: String::new(), args: Vec::new(), dir: Some(dir.to_string_lossy().into()), version: String::new() };
+    let farm = konta::store::FarmCfg { delay: 1, ..Default::default() };
+    // Bez moda nic nie powstaje.
+    std::fs::create_dir_all(dir.join("mods")).unwrap();
+    konta::launch::apple_bot(&game, &farm);
+    assert!(!file.exists());
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, r#"{"tickDelay":2,"turboMode":false,"sellCommand":"ah wystaw 9000"}"#).unwrap();
+    konta::launch::apple_bot(&game, &farm);
+    let now: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(now, serde_json::json!({"tickDelay": 1, "turboMode": true, "sellCommand": "ah wystaw 9000"}));
+    std::fs::remove_dir_all(dir).unwrap();
+}

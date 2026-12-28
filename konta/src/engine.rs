@@ -23,7 +23,7 @@ use crate::net::{self, Fail, Net};
 use crate::physics::Body;
 use crate::proto::{self, Dir, Phase, Raw, Val, decode, encode, name_of, reid};
 use crate::state::State;
-use crate::store::{AccountCfg, FarmCfg, Store};
+use crate::store::{AccountCfg, Store};
 use crate::text::{clean, normalize, of, plain};
 use crate::world::{FACES, Hit, Pos, Vec3, plus};
 
@@ -76,6 +76,8 @@ pub struct View {
     pub pos: Option<Pos>,
     pub players: usize,
     pub farm_note: String,
+    /// Farma czeka na cos, co musi zrobic czlowiek.
+    pub farm_trouble: bool,
     pub stats: Stats,
     /// Rosnie z kazda nowa linia dziennika.
     pub lines: u64,
@@ -273,7 +275,7 @@ struct Sent {
 
 pub struct Core {
     pub cfg: AccountCfg,
-    store: Arc<Store>,
+    pub store: Arc<Store>,
     pub shared: Arc<Shared>,
     pub tx: Sender<Event>,
     notify: Notify,
@@ -468,6 +470,7 @@ impl Core {
             pos: (online && self.placed).then(|| s.me.pos.floor()),
             players: if online { s.players.len() } else { 0 },
             farm_note: self.farm.note.clone(),
+            farm_trouble: self.farm.trouble,
             stats: self.farm.stats,
             lines: self.logged,
         };
@@ -541,10 +544,13 @@ impl Core {
             #[cfg(test)]
             Cmd::Crash => panic!("proba"),
             Cmd::Config(cfg) => {
-                let old = std::mem::replace(&mut self.cfg, *cfg);
+                let mut old = std::mem::replace(&mut self.cfg, *cfg);
+                // Miejsce farmienia zna najlepiej samo konto.
+                self.cfg.aim = old.aim.take();
                 let new = &self.cfg;
                 if old.farm.on != new.farm.on {
                     self.farm.note.clear();
+                    self.farm.trouble = false;
                 }
                 if old.token != new.token || old.premium != new.premium {
                     self.premium = None;
@@ -892,7 +898,6 @@ impl Core {
             "chunk_batch_finished" => self.answer(Reply::Batch),
             "position" if !p.is_null() => {
                 self.placed = true;
-                self.farm_moved();
                 self.answer(Reply::Teleport(p.get("teleportId").int()));
             }
             "update_health" if self.state.health <= 0.0 && self.local.is_none() => {
@@ -1032,8 +1037,13 @@ impl Core {
     }
 
     pub fn target(&self) -> Option<Hit> {
-        let me = &self.state.me;
-        self.state.world.look(Vec3::new(me.pos.x, me.pos.y + 1.62, me.pos.z), me.yaw, me.pitch)
+        self.target_at(self.state.me.yaw, self.state.me.pitch)
+    }
+
+    /// Blok, na ktory postac patrzylaby pod tym katem.
+    pub fn target_at(&self, yaw: f64, pitch: f64) -> Option<Hit> {
+        let p = self.state.me.pos;
+        self.state.world.look(Vec3::new(p.x, p.y + 1.62, p.z), yaw, pitch)
     }
 
     pub fn swing(&self) {
@@ -1096,12 +1106,6 @@ impl Core {
         self.send("window_click", map! {
             "windowId" => 0, "stateId" => -1, "slot" => -999, "mouseButton" => 0, "mode" => 0, "changedSlots" => Vec::<Val>::new()
         });
-    }
-
-    /// Zmiana ustawien farmy przez sama farme, np. gdy sie zatrzymuje.
-    pub fn save_farm(&mut self, f: impl Fn(&mut FarmCfg)) {
-        f(&mut self.cfg.farm);
-        self.store.update(&self.cfg.id, |c| f(&mut c.farm));
     }
 
     // ---- otwieranie w Minecrafcie ----

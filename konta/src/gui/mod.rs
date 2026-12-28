@@ -25,6 +25,8 @@ use theme::*;
 enum Page {
     Stats,
     Account(String),
+    /// Ustawienia farmy dla kilku kont naraz.
+    Many(Vec<String>),
     New,
     Game,
 }
@@ -92,6 +94,8 @@ pub struct App {
     /// Konta, dla ktorych wlasnie wlacza sie gra.
     opening: Vec<String>,
     shown: Shown,
+    /// Konta zaznaczone w tabeli.
+    picked: Vec<String>,
     memory: u64,
     total: u64,
     awake: bool,
@@ -139,6 +143,7 @@ pub fn start(cc: &eframe::CreationContext, store: Arc<Store>, door: std::net::Tc
         leaving: false,
         opening: Vec::new(),
         shown: Shown::default(),
+        picked: Vec::new(),
         memory: 0,
         total,
         awake: false,
@@ -157,6 +162,7 @@ impl App {
         self.stop_login();
         self.base = match &page {
             Page::Account(id) => self.m.store.account(id).unwrap_or_default(),
+            Page::Many(ids) => AccountCfg { farm: ids.iter().find_map(|id| self.m.store.account(id)).unwrap_or_default().farm, ..Default::default() },
             _ => AccountCfg::default(),
         };
         self.draft = self.base.clone();
@@ -246,7 +252,7 @@ impl App {
             if d.farm.on == b.farm.on {
                 d.farm.on = now.farm.on;
             }
-            d.port = now.port;
+            (d.port, d.aim) = (now.port, now.aim);
             self.base = now;
         }
     }
@@ -289,6 +295,14 @@ impl App {
 
     /// false, gdy formularz wymaga poprawki.
     fn save(&mut self) -> bool {
+        if let Page::Many(ids) = &self.page {
+            self.m.set_farm(ids, &self.draft.farm);
+            let text = format!("Zapisano ustawienia jabłek. Zmienione konta: {}", ids.len());
+            self.picked.clear();
+            self.go(Page::Stats);
+            self.toast(text, true);
+            return true;
+        }
         match self.m.put(self.draft.clone()) {
             Ok(id) => {
                 let new = self.page == Page::New;
@@ -576,20 +590,21 @@ impl App {
     /// Formularz z paskiem zapisu na dole, ktory pokazuje sie dopiero po zmianie.
     fn with_save(&mut self, ui: &mut Ui, form: impl FnOnce(&mut App, &mut Ui)) {
         let new = self.page == Page::New;
-        if new || self.draft != self.base {
+        let many = matches!(self.page, Page::Many(_));
+        if new || many || self.draft != self.base {
             Panel::bottom("zapis").show_separator_line(false).frame(Frame::new().inner_margin(Margin { top: 10, ..Margin::ZERO })).show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    if button(ui, if new { "Dodaj konto" } else { "Zapisz" }, Look::Main).clicked() {
+                    if button(ui, if new { "Dodaj konto" } else if many { "Zapisz na zaznaczonych kontach" } else { "Zapisz" }, Look::Main).clicked() {
                         self.save();
                     }
-                    if !new && button(ui, "Cofnij zmiany", Look::Plain).clicked() {
+                    if !new && self.draft != self.base && button(ui, "Cofnij zmiany", Look::Plain).clicked() {
                         self.stop_login();
                         self.draft = self.base.clone();
                         self.forget_proxy();
                     }
                     let (d, b) = (&self.draft, &self.base);
                     let moved = (&d.nick, &d.server, &d.proxy, d.premium) != (&b.nick, &b.server, &b.proxy, b.premium);
-                    if !new && moved && self.view(&b.id).status != Status::Stopped {
+                    if !new && !many && moved && self.view(&b.id).status != Status::Stopped {
                         ui.label(RichText::new("Po zapisaniu konto połączy się od nowa").color(AMBER));
                     }
                 });
@@ -708,6 +723,7 @@ impl eframe::App for App {
         CentralPanel::default().frame(Frame::new().fill(BG).inner_margin(Margin::symmetric(24, 20))).show(ui, |ui| match self.page.clone() {
             Page::Stats => self.overview(ui),
             Page::Account(id) => self.account(ui, &id),
+            Page::Many(ids) => self.many(ui, &ids),
             Page::New => self.new_account(ui),
             Page::Game => self.game(ui),
         });

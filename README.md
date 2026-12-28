@@ -56,9 +56,15 @@ jako zwykłego Minecrafta, a po zamknięciu okna gra dalej w tle. Ma wbudowaną 
 Farma jabłek: otwórz konto, weź nożyce do slotu 1, jedzenie do slotu 2, liście do pozostałych, wyceluj w miejsce na
 liście i zamknij okno gry. Potem włącz **Farmę jabłek**. Skrzynki stoją po lewej i po prawej na wysokości celownika.
 
+Gdy skończą się nożyce albo liście, farma czeka i rusza sama, gdy znów je dostanie. Może brać je ze skrzynki. Miejsce na
+liście jest zapamiętane, więc konto wraca do niego także po rozłączeniu i ponownym włączeniu programu.
+
+Te same ustawienia dla wielu kont: w **Przeglądzie** zaznacz konta w tabeli i kliknij **Ustawienia jabłek dla
+zaznaczonych**. Mod Apple Bot w oknie gry dostaje z aplikacji swoją szybkość przy każdym **Otwórz w Minecrafcie**.
+
 **Przegląd** pokazuje wszystkie konta naraz: jabłka na godzinę, sumę jabłek, liście, wystawione staki i czas farmienia
 z ostatniej godziny, 6 godzin, doby albo tygodnia. Na wykresie każde konto ma swoją linię (naraz do 8 kont, wybierasz je
-kolorowymi kwadratami w tabeli). To samo dla jednego konta jest w jego zakładce **Statystyki**. Statystyki zostają po
+kolorowymi kółkami w tabeli). To samo dla jednego konta jest w jego zakładce **Statystyki**. Statystyki zostają po
 zamknięciu programu, w `%APPDATA%\Konta Minecraft\statystyki.json`.
 
 ### Co warto wiedzieć

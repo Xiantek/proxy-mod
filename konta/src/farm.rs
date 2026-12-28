@@ -14,7 +14,7 @@ use crate::data::GAME;
 use crate::engine::{Core, Kind};
 use crate::items::{self, count, is_apple, is_food, is_iron, is_leaves, is_shears};
 use crate::proto::Val;
-use crate::store::{FarmCfg, FarmMode};
+use crate::store::{Aim, FarmCfg, FarmMode};
 use crate::text::{has, normalize};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -42,27 +42,22 @@ pub struct FarmData {
     pub stats: Stats,
     /// Konto zmienilo swiat albo otwarto je w grze: zaczynamy od nowa.
     pub restart: bool,
-    /// Postac jest odwrocona do skrzynki: dokad ma patrzec potem i dokad patrzy teraz.
-    turned: Option<Turned>,
+    /// Farma czeka na cos, co musi zrobic czlowiek.
+    pub trouble: bool,
     clock: u64,
     settle: u32,
     market: Market,
 }
 
-#[derive(Clone, Copy)]
-struct Turned {
-    home: (f64, f64),
-    now: f64,
-}
-
 pub struct Job {
     mode: FarmMode,
-    work: Pin<Box<dyn Future<Output = Result<(), Stop>>>>,
+    work: Pin<Box<dyn Future<Output = ()>>>,
 }
 
-/// Farma zatrzymala sie na dobre.
-struct Stop;
-type Go<T> = Result<T, Stop>;
+/// O ile stopni trzeba sie obrocic z jednego kierunku na drugi.
+fn turn(from: f64, to: f64) -> f64 {
+    (to - from + 180.0).rem_euclid(360.0) - 180.0
+}
 
 pub fn tick(core: &Rc<RefCell<Core>>, job: &mut Option<Job>) {
     {
@@ -76,6 +71,9 @@ pub fn tick(core: &Rc<RefCell<Core>>, job: &mut Option<Job>) {
         if !c.cfg.farm.on {
             return;
         }
+        if job.is_none() {
+            c.farm.trouble = false;
+        }
         if c.captcha.on {
             c.farm.note = "Czeka, aż przejdziesz captchę".into();
             return;
@@ -85,16 +83,16 @@ pub fn tick(core: &Rc<RefCell<Core>>, job: &mut Option<Job>) {
             return;
         }
         if job.is_none() {
-            c.farm_look_back();
             // Po wejsciu albo zamknieciu okna dajemy swiatu chwile na wczytanie.
             c.farm.settle += 1;
             if c.farm.settle < 40 {
                 return;
             }
             c.close_window();
+            c.farm_look_back();
         }
-        // Czas sprzedawania i czekania w lobby nie moze zanizac jablek na godzine.
-        if c.cfg.farm.mode == FarmMode::Farma && c.has_farm_items() {
+        // Czas sprzedawania i czekania nie moze zanizac jablek na godzine.
+        if c.cfg.farm.mode == FarmMode::Farma && c.has_farm_items() && !c.farm.trouble {
             c.farm.stats.ticks += 1;
         }
     }
@@ -104,10 +102,10 @@ pub fn tick(core: &Rc<RefCell<Core>>, job: &mut Option<Job>) {
             core: core.clone(),
             apples_before: None,
             fails: 0,
-            empty_chest: false,
             next_dump: 0,
             next_restock: 0,
             repair_at: 0,
+            repair_wait: REPAIR,
             eat_at: 0,
             since_dump: 0,
             leaf_slot: 1,
@@ -119,6 +117,9 @@ pub fn tick(core: &Rc<RefCell<Core>>, job: &mut Option<Job>) {
         *job = None;
     }
 }
+
+/// Najkrotsza przerwa miedzy komendami naprawy.
+const REPAIR: u64 = 60;
 
 /// Czeka podana liczbe tickow gry.
 struct Ticks(u32);
@@ -163,18 +164,37 @@ impl Core {
         if i < 9 { 36 + i } else { i }
     }
 
-    /// Wraca do miejsca na liscie po odwroceniu do skrzynki.
-    pub fn farm_look_back(&mut self) {
-        if let Some(t) = self.farm.turned.take() {
-            self.look(t.home.0, t.home.1);
-        }
+    /// Miejsce farmienia, jesli postac wlasnie na nim stoi.
+    fn farm_place(&self) -> Option<Aim> {
+        let p = self.state.me.pos;
+        self.cfg.aim.filter(|a| (a.x - p.x).abs() < 0.7 && (a.z - p.z).abs() < 0.7 && (a.y - p.y).abs() < 1.0)
     }
 
-    /// Serwer ustawil postac. Po rozlaczeniu oddaje kierunek na skrzynke, wtedy pamietamy, gdzie wrocic.
-    pub fn farm_moved(&mut self) {
-        let yaw = self.state.me.yaw;
-        let same = |t: &Turned| ((yaw - t.now + 180.0).rem_euclid(360.0) - 180.0).abs() < 1.0;
-        self.farm.turned = self.farm.turned.filter(same);
+    /// Zapamietuje miejsce na dysku: ma przezyc lobby, rozlaczenie i zamkniecie programu.
+    fn farm_remember(&mut self) {
+        let me = &self.state.me;
+        let now = Aim { x: me.pos.x, y: me.pos.y, z: me.pos.z, yaw: me.yaw, pitch: me.pitch };
+        if self.farm_place().is_some_and(|a| turn(a.yaw, now.yaw).abs() < 0.5 && (a.pitch - now.pitch).abs() < 0.5) {
+            return;
+        }
+        self.cfg.aim = Some(now);
+        self.store.update(&self.cfg.id, |c| c.aim = Some(now));
+    }
+
+    /// Wraca do miejsca na liscie, gdy postac zostala odwrocona do skrzynki albo patrzy w powietrze.
+    /// Serwer oddaje po wejsciu ostatni kierunek, takze ten na skrzynke.
+    pub fn farm_look_back(&mut self) {
+        if !self.cfg.farm.on || self.cfg.farm.mode != FarmMode::Farma {
+            return;
+        }
+        let Some(a) = self.farm_place() else { return };
+        let me = &self.state.me;
+        let away = turn(a.yaw, me.yaw).abs();
+        let at_chest = (away - 90.0).abs() < 1.0 && (a.pitch - me.pitch).abs() < 1.0;
+        let lost = away > 0.01 || (a.pitch - me.pitch).abs() > 0.01;
+        if at_chest || lost && self.target().is_none_or(|h| is_container(GAME.blocks.name(h.state))) {
+            self.look(a.yaw, a.pitch);
+        }
     }
 
     fn container_ahead(&self) -> bool {
@@ -190,10 +210,11 @@ struct Farmer {
     core: Rc<RefCell<Core>>,
     apples_before: Option<i64>,
     fails: u32,
-    empty_chest: bool,
     next_dump: u64,
     next_restock: u64,
     repair_at: u64,
+    /// Rosnie, gdy komenda naprawy nic nie daje.
+    repair_wait: u64,
     eat_at: u64,
     since_dump: u32,
     leaf_slot: usize,
@@ -223,23 +244,24 @@ impl Farmer {
     }
 
     fn note(&self, text: impl Into<String>) {
-        self.c().farm.note = text.into();
+        let mut c = self.c();
+        (c.farm.note, c.farm.trouble) = (text.into(), false);
     }
 
-    async fn run(mut self, mode: FarmMode) -> Go<()> {
+    /// Farma nie moze isc dalej bez czlowieka. Nie wylacza sie, tylko co chwile sprawdza, czy juz mozna.
+    fn trouble(&self, text: &str) {
+        let mut c = self.c();
+        if !c.farm.trouble || c.farm.note != text {
+            c.log(Kind::Farm, text);
+        }
+        (c.farm.note, c.farm.trouble) = (text.into(), true);
+    }
+
+    async fn run(mut self, mode: FarmMode) {
         match mode {
             FarmMode::Farma => self.farming().await,
             FarmMode::Sprzedaz => self.selling().await,
         }
-    }
-
-    /// Wylacza farme na dobre: czeka na ponowne wlaczenie w aplikacji.
-    fn halt<T>(&self, why: &str) -> Go<T> {
-        let mut c = self.c();
-        c.farm.note = format!("Zatrzymana: {why}");
-        c.save_farm(|f| f.on = false);
-        c.log(Kind::Farm, format!("Farma zatrzymana: {why}"));
-        Err(Stop)
     }
 
     async fn until(&self, test: impl Fn(&Core) -> bool, ticks: u32) -> bool {
@@ -279,8 +301,7 @@ impl Farmer {
 
     // ---- farma ----
 
-    async fn farming(&mut self) -> Go<()> {
-        let mut no_shears = 0;
+    async fn farming(&mut self) {
         loop {
             wait(1).await;
             self.count_apples();
@@ -288,11 +309,15 @@ impl Farmer {
                 self.note("Czekam na ekwipunek");
                 continue;
             }
-            // Puste konto to zwykle lobby albo kolejka: farma ma poczekac, a nie wylaczyc sie na dobre.
-            let idle = !self.r().has_farm_items() && self.r().sum(is_iron).1 < 2;
+            // Puste konto poza farma to zwykle lobby albo kolejka.
+            let idle = !self.r().has_farm_items() && self.r().sum(is_iron).1 < 2 && self.r().farm_place().is_none();
             if idle {
                 self.note("Czekam: konto nie ma nożyc ani liści (lobby albo pusty ekwipunek)");
                 wait(20).await;
+                continue;
+            }
+            let chest = self.r().container_ahead();
+            if chest && !self.turn_away().await {
                 continue;
             }
             if self.eat().await {
@@ -300,24 +325,56 @@ impl Farmer {
             }
             match self.shears().await {
                 Shears::Missing => {
-                    self.note("Brak nożyc w slocie 1");
-                    no_shears += 1;
-                    if no_shears >= 10 && self.cfg().auto_stop {
-                        return self.halt("brak nożyc");
+                    self.trouble("Brak nożyc, czekam na nowe");
+                    wait(20).await;
+                }
+                Shears::Wait => {}
+                Shears::Ready => {
+                    if !self.supply().await {
+                        self.cycle().await;
                     }
-                    wait(10).await;
-                    continue;
                 }
-                Shears::Wait => {
-                    no_shears = 0;
-                    continue;
-                }
-                Shears::Ready => no_shears = 0,
-            }
-            if !self.supply().await? {
-                self.cycle().await;
             }
         }
+    }
+
+    /// Postac patrzy na skrzynke. Gdy nie wiadomo, gdzie bylo miejsce na liscie, stoi ono o cwierc obrotu obok.
+    async fn turn_away(&mut self) -> bool {
+        self.c().farm_look_back();
+        if !self.r().container_ahead() {
+            wait(3).await;
+            return true;
+        }
+        let cfg = self.cfg();
+        if cfg.dump || cfg.restock {
+            // Tedy wraca sie od skrzynki z liscmi, od skrzynki z jablkami w druga strone.
+            let mut side = if cfg.apples_right { 90.0 } else { -90.0 };
+            if cfg.dump && (!cfg.restock || self.apple_chest().await) {
+                side = -side;
+            }
+            let (yaw, pitch) = (self.r().state.me.yaw, self.r().state.me.pitch);
+            let free = |y: &f64| self.r().target_at(*y, pitch).is_some_and(|h| !is_container(GAME.blocks.name(h.state)));
+            let found = [yaw + side, yaw - side].into_iter().find(free);
+            if let Some(yaw) = found {
+                self.c().look(yaw, pitch);
+                self.c().log(Kind::Farm, "Postać patrzyła na skrzynkę, wraca do farmienia");
+                wait(3).await;
+                return true;
+            }
+        }
+        self.trouble("Postać patrzy na skrzynkę. Otwórz konto i wyceluj w miejsce na liście");
+        wait(20).await;
+        false
+    }
+
+    /// Zaglada do skrzynki przed postacia.
+    async fn apple_chest(&self) -> bool {
+        self.enter_chest(0.0).await;
+        let any = |test: Test| self.fields().is_some_and(|(all, start)| all[..start].iter().flatten().any(test));
+        let apples = any(is_apple) && !any(is_leaves);
+        self.c().close_window();
+        wait(6).await;
+        apples
     }
 
     async fn eat(&mut self) -> bool {
@@ -355,10 +412,10 @@ impl Farmer {
                     self.craft().await;
                     return Shears::Wait;
                 }
-                if cfg.restock && self.clock() >= self.next_restock {
-                    self.restock().await;
-                    return Shears::Wait;
-                }
+            }
+            if cfg.restock && self.clock() >= self.next_restock {
+                self.restock().await;
+                return Shears::Wait;
             }
             return Shears::Missing;
         }
@@ -368,14 +425,23 @@ impl Farmer {
                 self.c().select(0);
                 wait(1).await;
                 self.c().say(&format!("/{}", cfg.repair_command.trim_start_matches('/')));
-                self.repair_at = self.clock() + 60;
+                self.repair_at = self.clock() + self.repair_wait;
+                // Serwer moze miec limit na te komende: pelna szybkosc wraca po udanej naprawie.
+                self.repair_wait = (self.repair_wait * 2).min(if w.left <= 25 { 200 } else { 1200 });
                 wait(3).await;
                 return Shears::Wait;
             }
             if w.left <= 3 {
-                self.note("Nożyce prawie zepsute, czekam na naprawę");
+                let fresh = self.r().find(|i| is_shears(i) && items::wear(i).is_none_or(|w| w.left > 25), 1..36);
+                if let Some(at) = fresh {
+                    self.click(Core::slot(at), 0, 2).await;
+                } else {
+                    self.trouble("Nożyce prawie zepsute, czekam na naprawę");
+                }
                 return Shears::Wait;
             }
+        } else {
+            self.repair_wait = REPAIR;
         }
         Shears::Ready
     }
@@ -414,39 +480,34 @@ impl Farmer {
     }
 
     /// Sprzedaz, skrzynki i liscie w pasku. Zwraca true, gdy cos zrobiono i trzeba sprawdzic wszystko od nowa.
-    async fn supply(&mut self) -> Go<bool> {
+    async fn supply(&mut self) -> bool {
         let cfg = self.cfg();
         if cfg.sell_along && self.can_list() && self.sell_from_inventory().await {
-            return Ok(true);
+            return true;
         }
         let apples = self.r().sum(is_apple).1;
         if cfg.dump {
             let crowded = self.clock() >= self.next_dump && self.r().empty() <= 2 && apples >= 32;
             if crowded || self.since_dump >= cfg.dump_cycles && apples > 0 {
                 self.dump().await;
-                return Ok(true);
+                return true;
             }
         }
         self.refill().await;
         let leaves = self.r().sum(is_leaves).1;
-        if cfg.restock && !self.empty_chest && self.clock() >= self.next_restock {
+        if cfg.restock && self.clock() >= self.next_restock {
             let iron = cfg.repair == 2 && self.r().sum(is_iron).1 < 2;
             if leaves <= 64 || iron {
                 self.restock().await;
-                return Ok(true);
+                return true;
             }
         }
         if leaves == 0 {
-            if cfg.auto_stop && (!cfg.restock || self.empty_chest) {
-                return self.halt("brak liści");
-            }
-            self.note("Brak liści");
-            self.empty_chest = false;
+            self.trouble(if cfg.restock { "Brak liści, także w skrzynce. Czekam na nowe" } else { "Brak liści, czekam na nowe" });
             wait(40).await;
-            return Ok(true);
+            return true;
         }
-        self.empty_chest = false;
-        Ok(false)
+        false
     }
 
     async fn refill(&self) {
@@ -482,15 +543,11 @@ impl Farmer {
         let slot = self.next_leaf_slot();
         let aim = self.r().target();
         let Some(mut hit) = aim else {
-            self.note("Postać nie patrzy na żaden blok. Otwórz konto i wyceluj");
+            self.c().farm_look_back();
+            self.trouble("Postać nie patrzy na żaden blok. Otwórz konto i wyceluj");
             return wait(20).await;
         };
-        let name = GAME.blocks.name(hit.state);
-        if is_container(name) {
-            self.note("Postać patrzy na skrzynkę. Otwórz konto i wyceluj w miejsce na liście");
-            return wait(20).await;
-        }
-        if !name.contains("leaves") {
+        if !GAME.blocks.name(hit.state).contains("leaves") {
             let Some(slot) = slot else { return };
             self.c().select(slot);
             if !cfg.turbo {
@@ -508,7 +565,7 @@ impl Farmer {
             let Some(after) = after else {
                 self.fails += 1;
                 if self.fails >= 20 {
-                    self.note("Serwer nie pozwala tu stawiać liści");
+                    self.trouble("Serwer nie pozwala tu stawiać liści. Próbuję dalej");
                 }
                 return;
             };
@@ -518,9 +575,11 @@ impl Farmer {
             let mut c = self.c();
             c.select(0);
             c.punch(&hit);
+            c.farm_remember();
             // Bez miejsca jablka zostaja na ziemi i statystyka stoi.
             let room = c.empty() > 0 || c.find(|i| is_apple(i) && count(i) < 64, 0..36).is_some();
             c.farm.note = if room { "Farmi" } else { "Farmi, ale ekwipunek jest pełny i jabłka zostają na ziemi" }.into();
+            c.farm.trouble = false;
             c.farm.stats.cycles += 1;
             c.farm.stats.cycles
         };
@@ -543,8 +602,8 @@ impl Farmer {
         if turn != 0.0 {
             {
                 let mut c = self.c();
+                c.farm_remember();
                 let (yaw, pitch) = (c.state.me.yaw, c.state.me.pitch);
-                c.farm.turned = Some(Turned { home: (yaw, pitch), now: yaw + turn });
                 c.look(yaw + turn, pitch);
             }
             wait(3).await;
@@ -611,7 +670,7 @@ impl Farmer {
 
     async fn restock(&mut self) {
         self.note("Bierze liście ze skrzynki");
-        self.next_restock = self.clock() + 240;
+        let before = self.r().sum(|i| is_leaves(i) || is_iron(i) || is_shears(i)).1;
         let repair = self.cfg().repair;
         if self.enter_chest(if self.cfg().apples_right { -90.0 } else { 90.0 }).await {
             for _ in 0..12 {
@@ -622,6 +681,9 @@ impl Farmer {
                 let of = |test: Test| (0..start).filter(move |i| all[*i].as_ref().is_some_and(test)).collect::<Vec<_>>();
                 let mut pick = Vec::new();
                 let leaves = of.clone()(is_leaves);
+                if empty > 0 && self.r().find(is_shears, 0..36).is_none() {
+                    pick.extend(of.clone()(is_shears).first());
+                }
                 if iron {
                     pick.extend(of(is_iron).first());
                 }
@@ -633,8 +695,9 @@ impl Farmer {
             }
         }
         self.leave_chest().await;
-        let left = self.r().sum(is_leaves).1;
-        self.empty_chest = left == 0;
+        // Do pustej skrzynki zaglada rzadziej.
+        let took = self.r().sum(|i| is_leaves(i) || is_iron(i) || is_shears(i)).1 > before;
+        self.next_restock = self.clock() + if took { 240 } else { 600 };
     }
 
     // ---- rynek ----
@@ -679,7 +742,7 @@ impl Farmer {
         true
     }
 
-    async fn selling(&mut self) -> Go<()> {
+    async fn selling(&mut self) {
         loop {
             wait(1).await;
             {
@@ -796,20 +859,27 @@ mod tests {
     #[test]
     fn kierunek_po_skrzynce() {
         let dir = std::env::temp_dir().join(format!("konta-farma-{}", std::process::id()));
-        let store = std::sync::Arc::new(crate::store::Store::open(&dir, None).unwrap());
-        std::fs::remove_dir_all(dir).unwrap();
-        let mut c = Core::new(Default::default(), store, Default::default(), std::sync::mpsc::channel().0, std::sync::Arc::new(|| {}));
-        let turned = Some(Turned { home: (170.0, 60.0), now: 260.0 });
-        // Po rozlaczeniu serwer oddaje kierunek na skrzynke (inaczej zapisany kat).
-        (c.farm.turned, c.state.me.yaw) = (turned, -100.0);
-        c.farm_moved();
+        let open = || std::sync::Arc::new(crate::store::Store::open(&dir, None).unwrap());
+        let core = |store: std::sync::Arc<crate::store::Store>| {
+            let cfg = store.data().accounts[0].clone();
+            Core::new(cfg, store, Default::default(), std::sync::mpsc::channel().0, std::sync::Arc::new(|| {}))
+        };
+        let store = open();
+        let farm = FarmCfg { on: true, ..Default::default() };
+        store.put(crate::store::AccountCfg { nick: "Jablko".into(), server: "a.pl".into(), farm, ..Default::default() }).unwrap();
+        let mut c = core(store);
+        (c.state.me.pos.x, c.state.me.yaw, c.state.me.pitch) = (100.0, 170.0, 60.0);
+        c.farm_remember();
+        // Program wlaczony od nowa, a serwer oddal kierunek na skrzynke (inaczej zapisany kat).
+        let mut c = core(open());
+        // Najpierw lobby w innym miejscu: nic nie rusza i nic nie zapomina.
+        (c.state.me.pos.x, c.state.me.yaw, c.state.me.pitch) = (0.0, -100.0, 60.0);
+        c.farm_look_back();
+        assert_eq!(c.state.me.yaw, -100.0);
+        c.state.me.pos.x = 100.0;
         c.farm_look_back();
         assert_eq!((c.state.me.yaw, c.state.me.pitch), (170.0, 60.0));
-        // Przeniesienie w inne miejsce uniewaznia stary kierunek.
-        (c.farm.turned, c.state.me.yaw) = (turned, 0.0);
-        c.farm_moved();
-        c.farm_look_back();
-        assert_eq!(c.state.me.yaw, 0.0);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

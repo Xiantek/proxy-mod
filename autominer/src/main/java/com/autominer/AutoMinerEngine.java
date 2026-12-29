@@ -236,6 +236,13 @@ public final class AutoMinerEngine {
    private static float aimResponsiveness = 11.0F;
    private static float aimMaxDegPerSec = 280.0F;
    private static long lastFrameNanos = 0L;
+   private static float aimYawSpeed = 0.0F;
+   private static float aimPitchSpeed = 0.0F;
+   private static BlockPos calmAimBlock = null;
+   private static Vec3d calmAimPoint = null;
+   private static float moveYaw = 0.0F;
+   private static BlockPos lastMinedOre = null;
+   private static long lastBreakTick = -100L;
    private static int steadyTunnelMissTicks = 0;
    private static boolean steadyTunnelFallback = false;
    private static long lastFastTunnelTick = -100L;
@@ -651,6 +658,7 @@ public final class AutoMinerEngine {
          String yNote = baseY == startY ? "Y " + baseY : "schodki z Y " + startY + " na " + baseY;
          notifyPlayer(client, "§b[AutoMiner] §aStart §7(" + directionLabel(tunnelDir) + ", " + yNote + ")");
          diedWhileMining = false;
+         MobGuard.reset();
       }
    }
 
@@ -942,13 +950,23 @@ public final class AutoMinerEngine {
          ClientPlayerEntity player = client.player;
          float yawDiff = MathHelper.wrapDegrees(aimTargetYaw - player.getYaw());
          float pitchDiff = MathHelper.clamp(aimTargetPitch, -90.0F, 90.0F) - player.getPitch();
-         float factor = 1.0F - (float)Math.exp(-dt * aimResponsiveness);
-         float maxStep = aimMaxDegPerSec * dt;
-         player.setYaw(player.getYaw() + MathHelper.clamp(yawDiff * factor, -maxStep, maxStep));
-         player.setPitch(MathHelper.clamp(player.getPitch() + MathHelper.clamp(pitchDiff * factor, -maxStep, maxStep), -90.0F, 90.0F));
+         float omega = aimResponsiveness * 1.1F;
+         aimYawSpeed = springSpeed(aimYawSpeed, yawDiff, omega, dt);
+         aimPitchSpeed = springSpeed(aimPitchSpeed, pitchDiff, omega, dt);
+         player.setYaw(player.getYaw() + aimYawSpeed * dt);
+         player.setPitch(MathHelper.clamp(player.getPitch() + aimPitchSpeed * dt, -90.0F, 90.0F));
       } else {
          lastFrameNanos = 0L;
+         aimYawSpeed = 0.0F;
+         aimPitchSpeed = 0.0F;
       }
+   }
+
+   /** Sprężyna bez przeregulowania: kamera łagodnie rusza i łagodnie staje na celu. */
+   private static float springSpeed(float speed, float diff, float omega, float dt) {
+      float decay = (float)Math.exp(-omega * dt);
+      float next = (speed + (omega * diff - speed) * omega * dt) * decay;
+      return MathHelper.clamp(next, -aimMaxDegPerSec, aimMaxDegPerSec);
    }
 
    public static void tickSafetyOnly(MinecraftClient client) {
@@ -981,6 +999,13 @@ public final class AutoMinerEngine {
                }
 
                try {
+                  // W bazie i na spawnie bot tylko idzie do celu. W kopalni najpierw broni się przed mobami.
+                  if (running && !stashInBase && MobGuard.handle(client, player, world, config, tickCounter)) {
+                     anchorX = Double.NaN;
+                     anchorTick = tickCounter;
+                     return;
+                  }
+
                   if (stashPhase != StashPhase.NONE) {
                      anchorX = Double.NaN;
                      anchorTick = tickCounter;
@@ -1055,16 +1080,8 @@ public final class AutoMinerEngine {
                            double dz = feet.getZ() + 0.5 - player.getZ();
                            if (!(dx * dx + dz * dz < 0.09) && isSafeFloor(world, feet.down(), config)) {
                               cancelMining(client);
-                              Vec3d center = new Vec3d(feet.getX() + 0.5, player.getEyeY(), feet.getZ() + 0.5);
-                              aimToward(player, center, 18.0F, 520.0F);
-                              float yawErr = Math.abs(MathHelper.wrapDegrees(aimTargetYaw - player.getYaw()));
-                              client.options.forwardKey.setPressed(yawErr < 40.0F);
-                              client.options.sprintKey.setPressed(false);
-                              client.options.backKey.setPressed(false);
-                              client.options.leftKey.setPressed(false);
-                              client.options.rightKey.setPressed(false);
-                              client.options.jumpKey.setPressed(false);
-                              client.options.sneakKey.setPressed(player.isOnGround() && dx * dx + dz * dz < 0.25);
+                              aimActive = false;
+                              steerTo(client, player, feet.getX() + 0.5, feet.getZ() + 0.5, true);
                               updateWalkStuckDetector(client, player, world, config);
                               return;
                            }
@@ -1137,6 +1154,7 @@ public final class AutoMinerEngine {
                      }
                   }
                } finally {
+                  holdAttackAfterBreak(client, player, world, config);
                   prevTickNonJunkCount = countNonJunkInventoryItems(player, config);
                }
             }
@@ -1199,15 +1217,15 @@ public final class AutoMinerEngine {
             prevTickX = x;
             prevTickZ = z;
          } else {
-            if (client.options.forwardKey.isPressed() && !client.options.attackKey.isPressed()) {
+            if (isMoving(client) && !client.options.attackKey.isPressed()) {
                if (!player.horizontalCollision && !(movedSq < 0.0012)) {
                   stuckWalkTicks = 0;
                } else {
                   stuckWalkTicks++;
                   if (stuckWalkTicks >= 5) {
                      BlockPos feet = player.getBlockPos();
-                     if (path.isEmpty() && player.isOnGround() && canSafeJumpForwardStep(world, feet, player.getHorizontalFacing(), config)) {
-                        BlockPos jumpStep = feet.offset(player.getHorizontalFacing()).up();
+                     if (path.isEmpty() && player.isOnGround() && canSafeJumpForwardStep(world, feet, Direction.fromHorizontalDegrees(walkYaw(client, player)), config)) {
+                        BlockPos jumpStep = feet.offset(Direction.fromHorizontalDegrees(walkYaw(client, player))).up();
                         path.clear();
                         path.add(jumpStep);
                         detourYHoldTicks = Math.max(detourYHoldTicks, 25);
@@ -1231,7 +1249,7 @@ public final class AutoMinerEngine {
                         stuckWalkTicks = 0;
                         releaseMovementKeys(client);
                      } else if (stuckWalkTicks >= 10) {
-                        Direction facing = player.getHorizontalFacing();
+                        Direction facing = Direction.fromHorizontalDegrees(walkYaw(client, player));
                         if (player.isOnGround() && canSafeJumpForwardStep(world, feet, facing, config)) {
                            path.clear();
                            path.add(feet.offset(facing).up());
@@ -1270,7 +1288,7 @@ public final class AutoMinerEngine {
          }
       }
 
-      double yawRad = Math.toRadians(player.getYaw());
+      double yawRad = Math.toRadians(walkYaw(MinecraftClient.getInstance(), player));
       double dirX = -Math.sin(yawRad);
       double dirZ = Math.cos(yawRad);
       Box probe = player.getBoundingBox().offset(dirX * 0.38, 0.05, dirZ * 0.38).expand(0.03, -0.05, 0.03);
@@ -1414,7 +1432,7 @@ public final class AutoMinerEngine {
       }
    }
 
-   private static void disconnectNow(MinecraftClient client, String reason) {
+   static void disconnectNow(MinecraftClient client, String reason) {
       lastDisconnectReason = reason;
       running = false;
       lastStatsTickMs = 0L;
@@ -3847,24 +3865,16 @@ public final class AutoMinerEngine {
                         dropPathFailTicks = 0;
                         cancelMining(client);
                         path.clear();
-                        if (horizSq > 0.2025) {
+                        if (horizSq > 1.7) {
                            Vec3d lookPt = new Vec3d(
                               nearestDrop.getX(), MathHelper.clamp(nearestDrop.getY() + 0.2, player.getY() + 0.4, player.getEyeY()), nearestDrop.getZ()
                            );
-                           aimToward(player, lookPt, 10.0F, 220.0F);
-                           float yawErr = Math.abs(MathHelper.wrapDegrees(aimTargetYaw - player.getYaw()));
-                           client.options.forwardKey.setPressed(yawErr < 50.0F);
+                           aimToward(player, lookPt, 12.0F, 320.0F);
                         } else {
                            aimActive = false;
-                           client.options.forwardKey.setPressed(false);
                         }
 
-                        client.options.sprintKey.setPressed(false);
-                        client.options.backKey.setPressed(false);
-                        client.options.leftKey.setPressed(false);
-                        client.options.rightKey.setPressed(false);
-                        client.options.sneakKey.setPressed(false);
-                        client.options.jumpKey.setPressed(false);
+                        steerTo(client, player, nearestDrop.getX(), nearestDrop.getZ(), true);
                         return true;
                      }
 
@@ -3900,8 +3910,7 @@ public final class AutoMinerEngine {
                            if ((!nearestDrop.isOnGround() || !player.isOnGround()) && dropPickupTicks < 40) {
                               cancelMining(client);
                               releaseMovementKeys(client);
-                              Vec3d lookPt = new Vec3d(nearestDrop.getX(), nearestDrop.getY(), nearestDrop.getZ());
-                              aimToward(player, lookPt, 14.0F, 360.0F);
+                              aimActive = false;
                               return true;
                            }
 
@@ -3915,8 +3924,7 @@ public final class AutoMinerEngine {
                            if (dropPathFailTicks < 4) {
                               cancelMining(client);
                               releaseMovementKeys(client);
-                              Vec3d lookPt = new Vec3d(nearestDrop.getX(), nearestDrop.getY(), nearestDrop.getZ());
-                              aimToward(player, lookPt, 14.0F, 360.0F);
+                              aimActive = false;
                               return true;
                            }
 
@@ -3985,25 +3993,8 @@ public final class AutoMinerEngine {
       dropWallLeanActive = true;
       double targetX = MathHelper.clamp(drop.getX(), feet.getX() + 0.22, feet.getX() + 0.78);
       double targetZ = MathHelper.clamp(drop.getZ(), feet.getZ() + 0.22, feet.getZ() + 0.78);
-      double dtx = targetX - player.getX();
-      double dtz = targetZ - player.getZ();
-      if (dtx * dtx + dtz * dtz > 0.019600000000000003) {
-         Vec3d lookPt = new Vec3d(drop.getX(), MathHelper.clamp(drop.getY() + 0.18, player.getY() + 0.35, player.getEyeY() + 0.4), drop.getZ());
-         aimToward(player, lookPt, 10.0F, 220.0F);
-         float moveYaw = (float)(Math.toDegrees(Math.atan2(dtz, dtx)) - 90.0);
-         float yawErr = Math.abs(MathHelper.wrapDegrees(moveYaw - player.getYaw()));
-         client.options.forwardKey.setPressed(yawErr < 55.0F);
-      } else {
-         aimActive = false;
-         client.options.forwardKey.setPressed(false);
-      }
-
-      client.options.sprintKey.setPressed(false);
-      client.options.backKey.setPressed(false);
-      client.options.leftKey.setPressed(false);
-      client.options.rightKey.setPressed(false);
-      client.options.sneakKey.setPressed(false);
-      client.options.jumpKey.setPressed(false);
+      aimActive = false;
+      steerTo(client, player, targetX, targetZ, true);
    }
 
    private static boolean isValuableOreDrop(ItemEntity entity, AutoMinerConfig config) {
@@ -4904,6 +4895,7 @@ public final class AutoMinerEngine {
             double distToSand = forwardDistanceToCenter(player, ahead1, tunnelDir);
             float sandYawErr = Math.abs(MathHelper.wrapDegrees(steadyYawSand - player.getYaw()));
             client.options.forwardKey.setPressed(distToSand > 0.72 && sandYawErr < 25.0F && ahead1Clear);
+            moveYaw = tunnelDir.getPositiveHorizontalDegrees();
             if (sandTarget != null) {
                Vec3d calmSandPt = new Vec3d(ahead1.getX() + 0.5, sandTarget.equals(ahead1) ? ahead1.getY() + 0.62 : ahead1.getY() + 1.2, ahead1.getZ() + 0.5);
                mineBlock(client, player, world, sandTarget, calmSandPt, config, false, safeCols, safeCount, false);
@@ -4979,30 +4971,27 @@ public final class AutoMinerEngine {
          steadyInstamine = activeEffLevel >= 6 || tickCounter - lastInstamineTunnelTick <= 25L;
       }
 
-      if (ahead1Clear || !steadyInstamine) {
+      if (ahead1Clear) {
          steadyTunnelFallback = false;
          steadyTunnelMissTicks = 0;
       }
 
-      if (steadyInstamine && !steadyTunnelFallback && ahead1HeadClear && !ahead1FeetClear && safeCount == 1) {
+      if (!steadyTunnelFallback && ahead1HeadClear && !ahead1FeetClear && safeCount == 1) {
          steadyTunnelFallback = true;
       }
 
-      boolean steadyActive = steadyInstamine && !steadyTunnelFallback;
+      // Przy tym kącie celownik sam trafia po kolei w górny i dolny blok, więc kamera stoi w miejscu.
+      boolean steadyActive = !steadyTunnelFallback;
       float steadyYaw = computeSteadyTunnelYaw(player, feet);
       Direction right = tunnelDir.rotateYClockwise();
       double lateralOffset = Math.abs((player.getX() - (feet.getX() + 0.5)) * right.getOffsetX() + (player.getZ() - (feet.getZ() + 0.5)) * right.getOffsetZ());
-      client.options.backKey.setPressed(false);
-      client.options.leftKey.setPressed(false);
-      client.options.rightKey.setPressed(false);
-      client.options.jumpKey.setPressed(false);
-      client.options.sneakKey.setPressed(false);
+      releaseMovementKeys(client);
       if (!ahead1Clear || !player.horizontalCollision && !(lateralOffset > 0.34)) {
          boolean steadyHitSafe = false;
          if (toMine != null) {
             boolean isOre = config.isTargetOreBlock(world.getBlockState(toMine).getBlock());
             if (steadyActive) {
-               aimAngles(steadyYaw, 26.5F, 20.0F, 580.0F);
+               aimAngles(steadyYaw, 26.5F, 12.0F, 360.0F);
                steadyHitSafe = mineBlock(client, player, world, toMine, null, config, isOre, safeCols, safeCount, true);
                if (steadyHitSafe) {
                   steadyTunnelMissTicks = 0;
@@ -5056,68 +5045,47 @@ public final class AutoMinerEngine {
             }
 
             cancelMining(client);
-            float holdPitch = steadyInstamine ? 26.5F : 14.0F;
-            aimAngles(steadyYaw, holdPitch, 14.0F, 380.0F);
+            aimAngles(steadyYaw, 26.5F, 12.0F, 360.0F);
          }
 
          ahead1Clear = isPassable(world, ahead1, world.getBlockState(ahead1))
             && isPassable(world, ahead1.up(), world.getBlockState(ahead1.up()))
             && canStepBetween(world, feet, ahead1, config);
          float yawErr = Math.abs(MathHelper.wrapDegrees(tunnelDir.getPositiveHorizontalDegrees() - player.getYaw()));
-         if (ahead1Clear && yawErr < 30.0F) {
-            client.options.forwardKey.setPressed(true);
+         if (ahead1Clear) {
+            steerAlongTunnel(client, player, feet);
             boolean canSprint = config.autoSprint
                && (ahead2Clear || steadyInstamine && safeCount >= 2)
                && lateralOffset < 0.28
-               && yawErr < 18.0F
+               && yawErr < 22.0F
                && player.getHungerManager().getFoodLevel() > 6
                && !player.horizontalCollision;
             client.options.sprintKey.setPressed(canSprint);
          } else {
             double distToAhead = forwardDistanceToCenter(player, ahead1, tunnelDir);
             boolean walkCloser = steadyActive && steadyHitSafe ? distToAhead > 0.62 : distToAhead > 0.68;
-            client.options.forwardKey.setPressed(walkCloser && yawErr < 28.0F);
+            if (walkCloser) {
+               steerAlongTunnel(client, player, feet);
+            }
+
             client.options.sprintKey.setPressed(false);
          }
       } else {
          cancelMining(client);
-         if (steadyInstamine) {
-            double dxCenter = ahead1.getX() + 0.5 - player.getX();
-            double dzCenter = ahead1.getZ() + 0.5 - player.getZ();
-            float centerYaw = (float)(Math.toDegrees(Math.atan2(dzCenter, dxCenter)) - 90.0);
-            aimAngles(centerYaw, 26.5F, 20.0F, 580.0F);
-         } else {
-            Vec3d centerAhead = new Vec3d(ahead1.getX() + 0.5, player.getEyeY() - 0.1, ahead1.getZ() + 0.5);
-            aimToward(player, centerAhead, 20.0F, 580.0F);
-         }
-
-         float yawErr = Math.abs(MathHelper.wrapDegrees(aimTargetYaw - player.getYaw()));
-         client.options.forwardKey.setPressed(yawErr < 45.0F);
-         client.options.sprintKey.setPressed(false);
+         aimAngles(steadyYaw, 26.5F, 12.0F, 360.0F);
+         steerTo(client, player, ahead1.getX() + 0.5, ahead1.getZ() + 0.5, false);
       }
    }
 
+   /** Środkiem tunelu. Małe odchylenie poprawia krokiem w bok, nie obrotem. */
+   private static void steerAlongTunnel(MinecraftClient client, ClientPlayerEntity player, BlockPos feet) {
+      double x = tunnelDir.getOffsetX() == 0 ? feet.getX() + 0.5 : player.getX() + tunnelDir.getOffsetX() * 0.35;
+      double z = tunnelDir.getOffsetZ() == 0 ? feet.getZ() + 0.5 : player.getZ() + tunnelDir.getOffsetZ() * 0.35;
+      steer(client, player, yawTo(player, x, z));
+   }
+
    private static float computeSteadyTunnelYaw(ClientPlayerEntity player, BlockPos feet) {
-      double latErrX = tunnelDir.getOffsetX() == 0 ? feet.getX() + 0.5 - player.getX() : 0.0;
-      double latErrZ = tunnelDir.getOffsetZ() == 0 ? feet.getZ() + 0.5 - player.getZ() : 0.0;
-      if (Math.abs(latErrX) <= 0.025) {
-         latErrX = 0.0;
-      } else {
-         latErrX -= Math.copySign(0.025, latErrX);
-      }
-
-      if (Math.abs(latErrZ) <= 0.025) {
-         latErrZ = 0.0;
-      } else {
-         latErrZ -= Math.copySign(0.025, latErrZ);
-      }
-
-      double dx = tunnelDir.getOffsetX() != 0 ? tunnelDir.getOffsetX() * 2.2 : latErrX;
-      double dz = tunnelDir.getOffsetZ() != 0 ? tunnelDir.getOffsetZ() * 2.2 : latErrZ;
-      float rawYaw = (float)(Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
-      float baseYaw = tunnelDir.getPositiveHorizontalDegrees();
-      float delta = MathHelper.clamp(MathHelper.wrapDegrees(rawYaw - baseYaw), -12.0F, 12.0F);
-      return baseYaw + delta;
+      return tunnelDir.getPositiveHorizontalDegrees();
    }
 
    private static Vec3d frontFacePoint(BlockPos pos, Direction face) {
@@ -5176,28 +5144,8 @@ public final class AutoMinerEngine {
             if (!(distSq <= arrivalSq) && (walkStepTicks <= 8 || !(distSq <= 0.42) || !player.isOnGround())) {
                walkStepTicks++;
                cancelMining(client);
-               BlockPos lookAheadPos = turningCorner && secondStep != null ? secondStep : next;
-               Vec3d center = new Vec3d(next.getX() + 0.5, player.getEyeY(), next.getZ() + 0.5);
-               double cdx = center.x - player.getX();
-               double cdz = center.z - player.getZ();
-               float moveYaw = (float)(Math.toDegrees(Math.atan2(cdz, cdx)) - 90.0);
-               if (turningCorner && secondStep != null && distSq <= 0.24) {
-                  float nextYaw = (float)(
-                     Math.toDegrees(Math.atan2(lookAheadPos.getZ() + 0.5 - player.getZ(), lookAheadPos.getX() + 0.5 - player.getX())) - 90.0
-                  );
-                  aimAngles(nextYaw, 12.0F, 15.0F, 420.0F);
-               } else {
-                  aimAngles(moveYaw, 12.0F, 15.0F, 420.0F);
-               }
-
-               float err = Math.abs(MathHelper.wrapDegrees(moveYaw - player.getYaw()));
-               client.options.forwardKey.setPressed(err < 45.0F);
-               client.options.sprintKey.setPressed(false);
-               client.options.backKey.setPressed(false);
-               client.options.leftKey.setPressed(false);
-               client.options.rightKey.setPressed(false);
-               client.options.sneakKey.setPressed(player.isOnGround() && distSq < 0.25);
-               client.options.jumpKey.setPressed(false);
+               gazeAlongPath(player, world);
+               steerTo(client, player, next.getX() + 0.5, next.getZ() + 0.5, true);
                return;
             }
 
@@ -5225,22 +5173,8 @@ public final class AutoMinerEngine {
                && isPassable(world, next.up(), world.getBlockState(next.up()));
             if (midAirLanding && (manhattanHoriz != 1 || !canStepBetween(world, feet, next, config))) {
                cancelMining(client);
-               double dxLand = next.getX() + 0.5 - player.getX();
-               double dzLand = next.getZ() + 0.5 - player.getZ();
-               boolean overTarget = dxLand * dxLand + dzLand * dzLand < 0.08;
-               if (!overTarget) {
-                  float landYaw = (float)(Math.toDegrees(Math.atan2(dzLand, dxLand)) - 90.0);
-                  aimAngles(landYaw, dy < 0 ? 18.0F : 10.0F, 15.0F, 420.0F);
-               }
-
-               float err = Math.abs(MathHelper.wrapDegrees(aimTargetYaw - player.getYaw()));
-               client.options.forwardKey.setPressed(!overTarget && err < 50.0F);
-               client.options.sprintKey.setPressed(false);
-               client.options.backKey.setPressed(false);
-               client.options.leftKey.setPressed(false);
-               client.options.rightKey.setPressed(false);
-               client.options.sneakKey.setPressed(false);
-               client.options.jumpKey.setPressed(false);
+               gazeAlongPath(player, world);
+               steerTo(client, player, next.getX() + 0.5, next.getZ() + 0.5, true);
             } else if (manhattanHoriz == 1 && dy >= -3 && dy <= 1 && canStepBetween(world, feet, next, config)) {
                BlockPos blockToMine = findNextStepBlockToClear(world, feet, next);
                if (blockToMine == null) {
@@ -5279,12 +5213,7 @@ public final class AutoMinerEngine {
 
                      if (aheadMine == null) {
                         cancelMining(client);
-                        BlockPos gazeTarget = straightNext2 ? next2 : next;
-                        double gdx = gazeTarget.getX() + 0.5 - player.getX();
-                        double gdz = gazeTarget.getZ() + 0.5 - player.getZ();
-                        float gazeYaw = (float)(Math.toDegrees(Math.atan2(gdz, gdx)) - 90.0);
-                        float calmPitch = dy < 0 ? 22.0F : (dy > 0 ? -6.0F : 12.0F);
-                        aimAngles(gazeYaw, calmPitch, 15.0F, 420.0F);
+                        gazeAlongPath(player, world);
                      }
 
                      double horizDistToNext = Math.hypot(next.getX() + 0.5 - player.getX(), next.getZ() + 0.5 - player.getZ());
@@ -5293,7 +5222,7 @@ public final class AutoMinerEngine {
                            (float)(Math.toDegrees(Math.atan2(next.getZ() + 0.5 - player.getZ(), next.getX() + 0.5 - player.getX())) - 90.0) - player.getYaw()
                         )
                      );
-                     client.options.forwardKey.setPressed(stepYawErr < 45.0F);
+                     steerTo(client, player, next.getX() + 0.5, next.getZ() + 0.5, !straightNext2);
                      boolean next2Clear = straightNext2
                         && next2.getY() == next.getY()
                         && isPassable(world, next2, world.getBlockState(next2))
@@ -5301,17 +5230,13 @@ public final class AutoMinerEngine {
                      boolean canSprintPath = config.autoSprint
                         && dy == 0
                         && next2Clear
-                        && stepYawErr < 18.0F
+                        && stepYawErr < 22.0F
                         && player.getHungerManager().getFoodLevel() > 6
                         && !player.horizontalCollision;
                      client.options.sprintKey.setPressed(canSprintPath);
-                     client.options.backKey.setPressed(false);
-                     client.options.leftKey.setPressed(false);
-                     client.options.rightKey.setPressed(false);
-                     client.options.sneakKey.setPressed(false);
                      client.options
                         .jumpKey
-                        .setPressed(dy > 0 && stepYawErr < 45.0F && player.isOnGround() && (horizDistToNext <= 1.28 || player.horizontalCollision));
+                        .setPressed(dy > 0 && player.isOnGround() && (horizDistToNext <= 1.28 || player.horizontalCollision));
                   }
                } else if (!isSafeToBreak(world, blockToMine, config)) {
                   path.clear();
@@ -5332,16 +5257,8 @@ public final class AutoMinerEngine {
                         cornerRecenterTicks++;
                         walkStepTicks++;
                         cancelMining(client);
-                        Vec3d center = new Vec3d(feet.getX() + 0.5, player.getEyeY(), feet.getZ() + 0.5);
-                        aimToward(player, center, 18.0F, 520.0F);
-                        float err = Math.abs(MathHelper.wrapDegrees(aimTargetYaw - player.getYaw()));
-                        client.options.forwardKey.setPressed(err < 45.0F);
-                        client.options.sprintKey.setPressed(false);
-                        client.options.backKey.setPressed(false);
-                        client.options.leftKey.setPressed(false);
-                        client.options.rightKey.setPressed(false);
-                        client.options.sneakKey.setPressed(player.isOnGround() && dSqCenter < 0.25);
-                        client.options.jumpKey.setPressed(false);
+                        aimActive = false;
+                        steerTo(client, player, feet.getX() + 0.5, feet.getZ() + 0.5, true);
                         return;
                      }
 
@@ -5365,15 +5282,11 @@ public final class AutoMinerEngine {
                   boolean walkCloserWhileMining = dy == 0 && vis != null && blockToMine.getX() == next.getX() && blockToMine.getZ() == next.getZ();
                   if (walkCloserWhileMining) {
                      double distToNext = Math.hypot(next.getX() + 0.5 - player.getX(), next.getZ() + 0.5 - player.getZ());
-                     float yawToNext = (float)(Math.toDegrees(Math.atan2(next.getZ() + 0.5 - player.getZ(), next.getX() + 0.5 - player.getX())) - 90.0);
-                     float errToNext = Math.abs(MathHelper.wrapDegrees(yawToNext - player.getYaw()));
-                     client.options.forwardKey.setPressed(distToNext > 0.86 && errToNext < 35.0F && !player.horizontalCollision);
-                     client.options.sprintKey.setPressed(false);
-                     client.options.backKey.setPressed(false);
-                     client.options.leftKey.setPressed(false);
-                     client.options.rightKey.setPressed(false);
-                     client.options.sneakKey.setPressed(false);
-                     client.options.jumpKey.setPressed(false);
+                     if (distToNext > 0.86 && !player.horizontalCollision) {
+                        steerTo(client, player, next.getX() + 0.5, next.getZ() + 0.5, false);
+                     } else {
+                        releaseMovementKeys(client);
+                     }
                   } else {
                      releaseMovementKeys(client);
                   }
@@ -5422,25 +5335,8 @@ public final class AutoMinerEngine {
                releaseMovementKeys(client);
             } else {
                cancelMining(client);
-               double dxDrop = next.getX() + 0.5 - player.getX();
-               double dzDrop = next.getZ() + 0.5 - player.getZ();
-               boolean alignedCenter = dxDrop * dxDrop + dzDrop * dzDrop < 0.06;
-               if (alignedCenter && secondStep != null) {
-                  float nextYaw = (float)(Math.toDegrees(Math.atan2(secondStep.getZ() + 0.5 - player.getZ(), secondStep.getX() + 0.5 - player.getX())) - 90.0);
-                  aimAngles(nextYaw, 18.0F, 14.0F, 380.0F);
-               } else if (!alignedCenter) {
-                  float dropYaw = (float)(Math.toDegrees(Math.atan2(dzDrop, dxDrop)) - 90.0);
-                  aimAngles(dropYaw, 20.0F, 16.0F, 440.0F);
-               }
-
-               float err = Math.abs(MathHelper.wrapDegrees(aimTargetYaw - player.getYaw()));
-               client.options.forwardKey.setPressed(!alignedCenter && err < 50.0F);
-               client.options.sprintKey.setPressed(false);
-               client.options.backKey.setPressed(false);
-               client.options.leftKey.setPressed(false);
-               client.options.rightKey.setPressed(false);
-               client.options.sneakKey.setPressed(false);
-               client.options.jumpKey.setPressed(false);
+               gazeAlongPath(player, world);
+               steerTo(client, player, next.getX() + 0.5, next.getZ() + 0.5, true);
             }
          }
       }
@@ -5603,9 +5499,9 @@ public final class AutoMinerEngine {
                if (!steadyAim && aimPoint != null) {
                   boolean instamine = breakDelta >= 0.999F;
                   boolean isFalling = state.getBlock() instanceof FallingBlock;
-                  float resp = isFalling ? 11.0F : (isOre ? 14.0F : (instamine ? 24.0F : 18.0F));
-                  float maxDegPerSec = isFalling ? 280.0F : (isOre ? 380.0F : (instamine ? 660.0F : 500.0F));
-                  aimToward(player, aimPoint, resp, maxDegPerSec);
+                  float resp = isFalling ? 12.0F : (instamine ? 22.0F : 19.0F);
+                  float maxDegPerSec = isFalling ? 280.0F : (instamine ? 480.0F : 420.0F);
+                  aimToward(player, calmAimPoint(world, player, pos, aimPoint), resp, maxDegPerSec);
                }
 
                BlockHitResult bhr;
@@ -5615,7 +5511,10 @@ public final class AutoMinerEngine {
                   if (!((client.currentScreen == null ? client.crosshairTarget : player.raycast(4.5, 1.0F, false)) instanceof BlockHitResult hit)
                      || hit.getType() != Type.BLOCK) {
                      client.options.attackKey.setPressed(false);
-                     miningMissTicks++;
+                     if (aimError(player) < 5.0F) {
+                        miningMissTicks++;
+                     }
+
                      handleCrosshairMiss(client, player, world, config, pos, isOre);
                      return false;
                   }
@@ -5680,7 +5579,10 @@ public final class AutoMinerEngine {
                } else {
                   client.options.attackKey.setPressed(false);
                   if (!steadyAim) {
-                     miningMissTicks++;
+                     if (aimError(player) < 5.0F) {
+                        miningMissTicks++;
+                     }
+
                      handleCrosshairMiss(client, player, world, config, pos, isOre);
                   }
 
@@ -5784,6 +5686,10 @@ public final class AutoMinerEngine {
          }
       }
 
+      if (miningHitTicks > 1) {
+         lastBreakTick = tickCounter;
+      }
+
       antiXrayWatch.put(immutable, tickCounter + 22L);
       tempBlocked.keySet().removeIf(p -> p.getSquaredDistance(immutable) <= 12.0);
       if (attempts <= 1) {
@@ -5821,6 +5727,7 @@ public final class AutoMinerEngine {
          sessionOreBlocks.merge(brokenOreType, 1, Integer::sum);
       }
 
+      lastMinedOre = immutable;
       veinQueue.remove(immutable);
       recentMinedOres.put(immutable, tickCounter + 200L);
       pendingDropZones.put(immutable, tickCounter + 1200L);
@@ -5860,7 +5767,7 @@ public final class AutoMinerEngine {
             Vec3d toOre = Vec3d.ofCenter(pos).subtract(eye);
             double dist = toOre.length();
             double turn = dist > 0.05 ? Math.acos(MathHelper.clamp(look.dotProduct(toOre) / dist, -1.0, 1.0)) : 0.0;
-            double score = dist + turn * 0.35;
+            double score = dist * 0.6 + turn * 1.2;
             if (score < bestScore) {
                bestScore = score;
                best = pos;
@@ -5874,6 +5781,7 @@ public final class AutoMinerEngine {
 
       Map<BlockPos, Double> costs = oreWalkCosts(world, player.getBlockPos());
       for (Entry<BlockPos, Double> e : costs.entrySet()) {
+         e.setValue(e.getValue() + orePlanBias(player.getBlockPos(), e.getKey()));
          if (e.getValue() < bestScore) {
             bestScore = e.getValue();
             best = e.getKey();
@@ -5897,6 +5805,16 @@ public final class AutoMinerEngine {
       }
 
       return current != null && costs.getOrDefault(current, Double.MAX_VALUE) <= bestScore + 1.5 ? current : best;
+   }
+
+   /** Przy podobnej odległości: najpierw dokończyć zaczętą żyłę, potem to, co zostałoby z tyłu. */
+   private static double orePlanBias(BlockPos from, BlockPos ore) {
+      double bias = MathHelper.clamp(forwardProgress(from, ore, tunnelDir), -5, 5) * 0.12;
+      if (lastMinedOre != null && lastMinedOre.getSquaredDistance(ore) <= 6.0) {
+         bias -= 0.8;
+      }
+
+      return bias;
    }
 
    /** Jedno przeszukanie od gracza liczy koszt dojścia do wszystkich znanych rud w pobliżu. */
@@ -6092,7 +6010,7 @@ public final class AutoMinerEngine {
                      BlockPos next = cur.offset(dir).up(dy);
                      if (next.getY() >= minY && next.getY() <= maxY && canStepBetween(world, cur, next, config)) {
                         int blocksToBreak = countBlocksToBreakForStep(world, cur, next);
-                        double stepCost = 0.65 + blocksToBreak * 0.55 + (dy != 0 ? 0.25 : 0.0);
+                        double stepCost = 0.65 + blocksToBreak * 0.55 + (dy != 0 ? 0.25 : 0.0) + turnCost(parent, cur, dir);
                         double tentativeG = node.g + stepCost;
                         if (tentativeG < gScore.getOrDefault(next, Double.MAX_VALUE)) {
                            gScore.put(next, tentativeG);
@@ -6113,7 +6031,7 @@ public final class AutoMinerEngine {
       return (Math.abs(pos.getX() - orePos.getX()) + Math.abs(pos.getZ() - orePos.getZ())) * 0.85 + Math.abs(pos.getY() - targetY) * 1.15;
    }
 
-   private static int countBlocksToBreakForStep(World world, BlockPos feet, BlockPos next) {
+   static int countBlocksToBreakForStep(World world, BlockPos feet, BlockPos next) {
       int count = 0;
       int dy = next.getY() - feet.getY();
       if (dy > 0 && !isPassable(world, feet.up(2), world.getBlockState(feet.up(2)))) {
@@ -6196,7 +6114,7 @@ public final class AutoMinerEngine {
                      BlockPos next = cur.offset(dir).up(dy);
                      if (next.getY() >= minY && next.getY() <= maxY && canStepBetween(world, cur, next, config)) {
                         int blocksToBreak = countBlocksToBreakForStep(world, cur, next);
-                        double stepCost = 0.7 + blocksToBreak * 1.05 + (dy != 0 ? 0.55 : 0.0);
+                        double stepCost = 0.7 + blocksToBreak * 1.05 + (dy != 0 ? 0.55 : 0.0) + turnCost(parent, cur, dir);
                         double tentativeG = node.g + stepCost;
                         if (tentativeG < gScore.getOrDefault(next, Double.MAX_VALUE)) {
                            gScore.put(next, tentativeG);
@@ -6335,7 +6253,7 @@ public final class AutoMinerEngine {
                      BlockPos next = cur.offset(dir).up(dy);
                      if (next.getY() >= minDetourY && next.getY() <= maxDetourY && canStepBetween(world, cur, next, config)) {
                         int blocksToBreak = countBlocksToBreakForStep(world, cur, next);
-                        double stepCost = 1.0 + blocksToBreak * 0.35 + (dy != 0 ? 0.65 : 0.0) + Math.abs(next.getY() - baseY) * 0.85;
+                        double stepCost = 1.0 + turnCost(parent, cur, dir) + blocksToBreak * 0.35 + (dy != 0 ? 0.65 : 0.0) + Math.abs(next.getY() - baseY) * 0.85;
                         double tentativeG = node.g + stepCost;
                         if (tentativeG < gScore.getOrDefault(next, Double.MAX_VALUE)) {
                            gScore.put(next, tentativeG);
@@ -6459,7 +6377,7 @@ public final class AutoMinerEngine {
       }
    }
 
-   private static boolean canStepBetween(World world, BlockPos from, BlockPos to, AutoMinerConfig config) {
+   static boolean canStepBetween(World world, BlockPos from, BlockPos to, AutoMinerConfig config) {
       int manhattanHoriz = Math.abs(to.getX() - from.getX()) + Math.abs(to.getZ() - from.getZ());
       int dy = to.getY() - from.getY();
       if (manhattanHoriz != 1 || dy < -3 || dy > 1) {
@@ -6576,6 +6494,8 @@ public final class AutoMinerEngine {
          return false;
       } else if (isPassable(world, pos, state)) {
          return true;
+      } else if (MobGuard.isCreeperBehind(pos)) {
+         return false;
       } else if (state.getHardness(world, pos) < 0.0F) {
          return false;
       } else if (!config.avoidAllHazards) {
@@ -6759,7 +6679,7 @@ public final class AutoMinerEngine {
       aimActive = true;
    }
 
-   private static void aimToward(ClientPlayerEntity player, Vec3d target, float responsiveness, float maxDegPerSec) {
+   static void aimToward(ClientPlayerEntity player, Vec3d target, float responsiveness, float maxDegPerSec) {
       Vec3d eye = player.getEyePos();
       double dx = target.x - eye.x;
       double dy = target.y - eye.y;
@@ -6768,6 +6688,198 @@ public final class AutoMinerEngine {
       aimAngles(
          (float)(Math.toDegrees(Math.atan2(dz, dx)) - 90.0), (float)(-Math.toDegrees(Math.atan2(dy, Math.max(1.0E-4, horiz)))), responsiveness, maxDegPerSec
       );
+   }
+
+   /**
+    * Po zniszczeniu bloku gra robi krótką przerwę, która mija tylko przy wciśniętym przycisku.
+    * Kamera jedzie wtedy do następnego bloku, a w trakcie przerwy nic po drodze się nie niszczy.
+    */
+   private static void holdAttackAfterBreak(MinecraftClient client, ClientPlayerEntity player, ClientWorld world, AutoMinerConfig config) {
+      if (running
+         && tickCounter - lastBreakTick <= 3L
+         && !eating
+         && stashPhase == StashPhase.NONE
+         && sellPhase == SellPhase.NONE
+         && client.currentScreen == null
+         && client.mouse.isCursorLocked()
+         && client.crosshairTarget instanceof BlockHitResult hit
+         && hit.getType() == Type.BLOCK) {
+         BlockState st = world.getBlockState(hit.getBlockPos());
+         if (st.calcBlockBreakingDelta(player, world, hit.getBlockPos()) < 0.5F && isSafeToBreak(world, hit.getBlockPos(), config)) {
+            client.options.attackKey.setPressed(true);
+         }
+      }
+   }
+
+   /** Przerywa to, co bot akurat robił, i oddaje sterowanie obronie. */
+   static void beginDefense(MinecraftClient client, String mob) {
+      if (eating) {
+         finishEating(client);
+      }
+
+      cancelMining(client);
+      path.clear();
+      activeOreTarget = null;
+      recenterTicks = 0;
+      stuckBreakTarget = null;
+      stuckWalkTicks = 0;
+      lastBreakTick = -100L;
+      client.options.useKey.setPressed(false);
+      state = State.DEFENDING;
+      detail = mob;
+   }
+
+   static boolean isBehindTunnel(ClientPlayerEntity player, Entity e) {
+      return (e.getX() - player.getX()) * tunnelDir.getOffsetX() + (e.getZ() - player.getZ()) * tunnelDir.getOffsetZ() < -1.0;
+   }
+
+   private static float yawTo(ClientPlayerEntity player, double x, double z) {
+      return (float)(Math.toDegrees(Math.atan2(z - player.getZ(), x - player.getX())) - 90.0);
+   }
+
+   private static float aimError(ClientPlayerEntity player) {
+      return Math.max(Math.abs(MathHelper.wrapDegrees(aimTargetYaw - player.getYaw())), Math.abs(aimTargetPitch - player.getPitch()));
+   }
+
+   private static boolean isMoving(MinecraftClient client) {
+      return client.options.forwardKey.isPressed()
+         || client.options.backKey.isPressed()
+         || client.options.leftKey.isPressed()
+         || client.options.rightKey.isPressed();
+   }
+
+   /** Kierunek marszu, który nie musi być kierunkiem patrzenia. */
+   private static float walkYaw(MinecraftClient client, ClientPlayerEntity player) {
+      return isMoving(client) ? moveYaw : player.getYaw();
+   }
+
+   /** Idzie w stronę świata podaną kątem, dobierając klawisze do tego, gdzie patrzy kamera. */
+   private static void steer(MinecraftClient client, ClientPlayerEntity player, float worldYaw) {
+      moveYaw = worldYaw;
+      float rel = MathHelper.wrapDegrees(worldYaw - player.getYaw());
+      float abs = Math.abs(rel);
+      client.options.forwardKey.setPressed(abs < 67.5F);
+      client.options.backKey.setPressed(abs > 112.5F);
+      client.options.rightKey.setPressed(rel > 22.5F && rel < 157.5F);
+      client.options.leftKey.setPressed(rel < -22.5F && rel > -157.5F);
+      client.options.sprintKey.setPressed(false);
+      client.options.sneakKey.setPressed(false);
+      client.options.jumpKey.setPressed(false);
+   }
+
+   /** Idzie do punktu bez ruszania kamerą. Przy stopThere puszcza klawisze na tyle wcześnie, żeby nie przejechać celu. */
+   static void steerTo(MinecraftClient client, ClientPlayerEntity player, double x, double z, boolean stopThere) {
+      double dx = x - player.getX();
+      double dz = z - player.getZ();
+      if (stopThere) {
+         double glide = player.isOnGround() ? 1.2 : 2.5;
+         double rx = dx - player.getVelocity().x * glide;
+         double rz = dz - player.getVelocity().z * glide;
+         if (rx * rx + rz * rz < 0.01 || rx * dx + rz * dz <= 0.0) {
+            releaseMovementKeys(client);
+            return;
+         }
+      }
+
+      if (player.horizontalCollision) {
+         // Zaczepił o róg: najpierw wyrównuje w bok, potem idzie dalej.
+         double side = Math.min(Math.abs(dx), Math.abs(dz));
+         if (side > 0.1) {
+            if (Math.abs(dx) < Math.abs(dz)) {
+               dz = 0.0;
+            } else {
+               dx = 0.0;
+            }
+         }
+      }
+
+      steer(client, player, (float)(Math.toDegrees(Math.atan2(dz, dx)) - 90.0));
+   }
+
+   /** Punkt bloku najbliższy temu, gdzie już patrzy kamera. */
+   private static Vec3d nearestPointTo(ClientPlayerEntity player, Vec3d eye, Box box) {
+      Vec3d look = player.getRotationVec(1.0F);
+      Vec3d p = eye.add(look.multiply(Math.max(0.1, box.getCenter().subtract(eye).dotProduct(look))));
+      double ix = box.getLengthX() * 0.12;
+      double iy = box.getLengthY() * 0.12;
+      double iz = box.getLengthZ() * 0.12;
+      return new Vec3d(
+         MathHelper.clamp(p.x, box.minX + ix, box.maxX - ix),
+         MathHelper.clamp(p.y, box.minY + iy, box.maxY - iy),
+         MathHelper.clamp(p.z, box.minZ + iz, box.maxZ - iz)
+      );
+   }
+
+   private static Box outlineBox(World world, BlockPos pos) {
+      VoxelShape shape = world.getBlockState(pos).getOutlineShape(world, pos);
+      return shape.isEmpty() ? new Box(pos) : shape.getBoundingBox().offset(pos);
+   }
+
+   private static boolean rayReaches(World world, ClientPlayerEntity player, Vec3d eye, Vec3d point, BlockPos pos) {
+      if (eye.squaredDistanceTo(point) > 18.0625) {
+         return false;
+      }
+
+      BlockHitResult hit = world.raycast(new RaycastContext(eye, point, ShapeType.OUTLINE, FluidHandling.ANY, player));
+      return hit.getType() == Type.BLOCK && hit.getBlockPos().equals(pos);
+   }
+
+   /** Jeden punkt celowania na cały czas kopania bloku, wybrany tak, żeby kamera ruszyła się jak najmniej. */
+   private static Vec3d calmAimPoint(World world, ClientPlayerEntity player, BlockPos pos, Vec3d fallback) {
+      Vec3d eye = player.getEyePos();
+      if (pos.equals(calmAimBlock) && calmAimPoint != null && rayReaches(world, player, eye, calmAimPoint, pos)) {
+         return calmAimPoint;
+      }
+
+      Vec3d near = nearestPointTo(player, eye, outlineBox(world, pos));
+      calmAimBlock = pos.toImmutable();
+      calmAimPoint = fallback;
+      for (double k : new double[]{0.0, 0.35, 0.7}) {
+         Vec3d point = near.lerp(fallback, k);
+         if (rayReaches(world, player, eye, point, pos)) {
+            calmAimPoint = point;
+            break;
+         }
+      }
+
+      return calmAimPoint;
+   }
+
+   /** W drodze patrzy tam, gdzie zaraz będzie kopać, a gdy droga jest wolna, kilka kroków przed siebie. */
+   private static void gazeAlongPath(ClientPlayerEntity player, World world) {
+      Vec3d eye = player.getEyePos();
+      BlockPos prev = player.getBlockPos();
+      BlockPos far = null;
+      int i = 0;
+      for (BlockPos step : path) {
+         if (i++ >= 4) {
+            break;
+         }
+
+         BlockPos block = step.equals(prev) ? null : findNextStepBlockToClear(world, prev, step);
+         if (block != null) {
+            aimToward(player, nearestPointTo(player, eye, new Box(block)), 12.0F, 320.0F);
+            return;
+         }
+
+         prev = step;
+         far = step;
+      }
+
+      if (path.size() <= 3 && state == State.MINING_ORE && activeOreTarget != null) {
+         aimToward(player, nearestPointTo(player, eye, new Box(activeOreTarget)), 12.0F, 320.0F);
+      } else if (far != null && Math.hypot(far.getX() + 0.5 - player.getX(), far.getZ() + 0.5 - player.getZ()) > 1.2) {
+         float pitch = MathHelper.clamp(16.0F + (player.getBlockPos().getY() - far.getY()) * 7.0F, -8.0F, 34.0F);
+         aimAngles(yawTo(player, far.getX() + 0.5, far.getZ() + 0.5), pitch, 12.0F, 320.0F);
+      } else {
+         aimActive = false;
+      }
+   }
+
+   /** Dopłata za skręt, żeby droga była prosta, a nie w ząbki. */
+   private static double turnCost(Map<BlockPos, BlockPos> parent, BlockPos cur, Direction dir) {
+      BlockPos prev = parent.get(cur);
+      return prev == null || cur.getX() - prev.getX() == dir.getOffsetX() && cur.getZ() - prev.getZ() == dir.getOffsetZ() ? 0.0 : 0.4;
    }
 
    private static Direction bestMineFace(Vec3d eye, BlockPos pos) {
@@ -6852,7 +6964,7 @@ public final class AutoMinerEngine {
       }
    }
 
-   private static void releaseMovementKeys(MinecraftClient client) {
+   static void releaseMovementKeys(MinecraftClient client) {
       client.options.forwardKey.setPressed(false);
       client.options.sprintKey.setPressed(false);
       client.options.backKey.setPressed(false);
@@ -6876,7 +6988,7 @@ public final class AutoMinerEngine {
       return ((PlayerInventoryAccessor)player.getInventory()).autominer$getSelectedSlot();
    }
 
-   private static void setSelectedSlot(MinecraftClient client, ClientPlayerEntity player, int slot) {
+   static void setSelectedSlot(MinecraftClient client, ClientPlayerEntity player, int slot) {
       if (slot >= 0 && slot < 9) {
          ((PlayerInventoryAccessor)player.getInventory()).autominer$setSelectedSlot(slot);
       }
@@ -6935,6 +7047,7 @@ public final class AutoMinerEngine {
       MINING_ORE("RUDA", -13058568),
       COLLECTING("ZBIERANIE", -13315175),
       AVOIDING("OMIJANIE", -680437),
+      DEFENDING("OBRONA", -770210),
       EATING("JEDZENIE", -5745161),
       REPAIRING("NAPRAWA", -13058568),
       SELLING("SPRZEDAŻ", -11870592),

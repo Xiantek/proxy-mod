@@ -191,7 +191,7 @@ public class AutoMinerScreen extends Screen {
       Ui.round(ctx, this.left, this.top, w, this.panelH, Ui.SIDE);
       Ui.sprite(ctx, "logo", this.left + 9, this.top + 8, 18, 18, -1);
       Ui.text(ctx, "AutoMiner", Ui.Font.BOLD, this.left + 32, this.top + 9, Ui.TEXT);
-      Ui.text(ctx, "3.1", Ui.Font.SMALL, this.left + 32, this.top + 19, Ui.DIM);
+      Ui.text(ctx, "3.2", Ui.Font.SMALL, this.left + 32, this.top + 19, Ui.DIM);
       int bottom = this.top + this.panelH - 62;
       int row = Math.min(26, (bottom - this.top - 36) / Tab.values().length);
       int y = this.top + 36;
@@ -516,6 +516,7 @@ public class AutoMinerScreen extends Screen {
 
    private void safety(DrawContext ctx) {
       this.toggle(ctx, "Omijaj zagrożenia", "Lawa, woda, przepaście i sypki piasek", this.cfg.avoidAllHazards, v -> this.cfg.avoidAllHazards = v);
+      this.toggle(ctx, "Broń się przed mobami", "Zabija groźne moby, a przed wybuchem ucieka", this.cfg.mobGuard, v -> this.cfg.mobGuard = v);
       this.toggleStep(ctx, "Wyjdź, gdy zbliży się gracz", "Z tylu bloków", this.cfg.disconnectOnPlayer, v -> this.cfg.disconnectOnPlayer = v, this.cfg.playerDisconnectRadius, " m", 10, 128, v -> this.cfg.playerDisconnectRadius = v);
       if (this.cfg.disconnectOnPlayer) {
          this.toggle(ctx, "Pomijaj postacie spoza listy Tab", "Np. boty ze spawna", this.cfg.ignoreNonTabPlayers, v -> this.cfg.ignoreNonTabPlayers = v);

@@ -46,6 +46,7 @@ public class AutoMinerConfig {
    public int stashChestY = 0;
    public int stashChestZ = 0;
    public boolean disconnectOnFullInv = true;
+   public boolean mobGuard = true;
    public boolean disconnectOnPlayer = true;
    public int playerDisconnectRadius = 50;
    public boolean ignoreNonTabPlayers = false;

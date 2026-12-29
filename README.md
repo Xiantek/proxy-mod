@@ -131,7 +131,7 @@ Sam kopie tunele i żyły rud w zwykłym Minecrafcie. Kod jest w folderze `autom
 
 1. Zainstaluj [Fabric Loader](https://fabricmc.net/use/installer/) i [Fabric API](https://modrinth.com/mod/fabric-api)
    dla Minecrafta 1.21.11.
-2. Pobierz [`autominer-3.1.0+1.21.11.jar`](download/autominer-3.1.0%2B1.21.11.jar) do folderu `.minecraft/mods`.
+2. Pobierz [`autominer-3.2.0+1.21.11.jar`](download/autominer-3.2.0%2B1.21.11.jar) do folderu `.minecraft/mods`.
    Starszą wersję AutoMinera usuń z tego folderu. Ustawienia zostaną.
 
 ### Użycie
@@ -143,6 +143,8 @@ Sam kopie tunele i żyły rud w zwykłym Minecrafcie. Kod jest w folderze `autom
 - Skrzynkę zaznaczysz tak: stań przy niej, patrz na nią, naciśnij **M**, a w zakładce **Domy** kliknij
   **Zaznacz skrzynkę, na którą patrzę**. Dom numer 3 zapisz wcześniej sam, stojąc obok niej.
 - Mod kopie najpierw rudę, do której ma najbliżej, i zbiera urobek, zanim pójdzie dalej.
+- W kopalni mod broni się przed groźnymi mobami: walczy, ucieka przed wybuchem, a w tunelu zastawia się kamieniem.
+  Ścian, za którymi stoi creeper, nie przebija. Gdy nie ma ratunku, wychodzi z serwera. Działa to tylko podczas kopania.
 - Po śmierci mod wraca na dom numer 5, czyli w miejsce sprzed ostatniego kursu. Przed pierwszym kursem ten dom nie
   jest zapisany, więc wtedy przestaje kopać. Tak samo, gdy powrót się nie uda.
 - Mod nie rozwiązuje captchy.

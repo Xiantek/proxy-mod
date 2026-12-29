@@ -36,7 +36,6 @@ public class AutoMinerConfig {
    public int mineHome = 5;
    /** Numer domu przy skrzynce. 0: zamiast domu jest komenda. */
    public int baseHome = 3;
-   public boolean saveHomeOnStart = true;
    public boolean returnAfterDeath = true;
    public boolean hasShaft = false;
    public int shaftX = 0;

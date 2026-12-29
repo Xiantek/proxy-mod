@@ -36,6 +36,8 @@ import net.minecraft.client.gui.screen.ingame.HandledScreen;
 import net.minecraft.client.gui.screen.multiplayer.MultiplayerScreen;
 import net.minecraft.client.network.AbstractClientPlayerEntity;
 import net.minecraft.client.network.ClientPlayerEntity;
+import net.minecraft.client.network.PlayerListEntry;
+import net.minecraft.client.network.ClientPlayNetworkHandler;
 import net.minecraft.client.sound.PositionedSoundInstance;
 import net.minecraft.client.world.ClientWorld;
 import net.minecraft.component.DataComponentTypes;
@@ -222,6 +224,8 @@ public final class AutoMinerEngine {
    private static boolean dropPathIsFallback = false;
    private static int antiXrayHoldTicks = 0;
    private static int dropSpawnWaitTicks = 0;
+   private static long nextOreCheckTick = 0L;
+   private static final Map<Integer, Integer> dropFailCount = new HashMap<>();
    private static int dropSpawnWaitBaseline = 0;
    private static BlockPos dropSpawnWaitPos = null;
    private static int prevTickNonJunkCount = -1;
@@ -554,6 +558,7 @@ public final class AutoMinerEngine {
          veinQueue.clear();
          tempBlocked.clear();
          ignoredDropIds.clear();
+      dropFailCount.clear();
          recentMinedOres.clear();
          pendingDropZones.clear();
          pendingDropZoneBornTick.clear();
@@ -645,12 +650,7 @@ public final class AutoMinerEngine {
          detail = directionLabel(tunnelDir) + " Y=" + baseY;
          String yNote = baseY == startY ? "Y " + baseY : "schodki z Y " + startY + " na " + baseY;
          notifyPlayer(client, "§b[AutoMiner] §aStart §7(" + directionLabel(tunnelDir) + ", " + yNote + ")");
-         mineHomeSaved = false;
          diedWhileMining = false;
-         if (AutoMinerClient.getConfig().saveHomeOnStart) {
-            startStashCycle(client, client.player, false);
-            stashSaveHomeOnly = true;
-         }
       }
    }
 
@@ -697,6 +697,7 @@ public final class AutoMinerEngine {
       detail = "";
       veinQueue.clear();
       ignoredDropIds.clear();
+      dropFailCount.clear();
       recentMinedOres.clear();
       pendingDropZones.clear();
       pendingDropZoneBornTick.clear();
@@ -834,6 +835,7 @@ public final class AutoMinerEngine {
    }
 
    private static void forceFullWorldDisconnect(MinecraftClient client) {
+      mineHomeSaved = false;
       running = false;
       lastStatsTickMs = 0L;
       prevOreInvValid = false;
@@ -853,6 +855,7 @@ public final class AutoMinerEngine {
       resetStashState();
       veinQueue.clear();
       ignoredDropIds.clear();
+      dropFailCount.clear();
       recentMinedOres.clear();
       pendingDropZones.clear();
       pendingDropZoneBornTick.clear();
@@ -1077,10 +1080,9 @@ public final class AutoMinerEngine {
                            if (!sectorEscaping && (dropSpawnWaitTicks > 0 || antiXrayHoldTicks > 0)) {
                               if (dropSpawnWaitTicks > 0) {
                                  boolean gotInInv = curNonJunkCount > dropSpawnWaitBaseline;
-                                 boolean dropVisible = config.collectOreDrops && hasNearbyValuableDrop(player, world, config, dropSpawnWaitPos);
+                                 boolean dropVisible = config.collectOreDrops && hasFreshDrop(world, config, dropSpawnWaitPos);
                                  if (!gotInInv && !dropVisible && config.collectOreDrops) {
-                                    boolean nextOreFarOrEmpty = veinQueue.isEmpty() || isNextVeinOreFarFrom(dropSpawnWaitPos, 3.0);
-                                    if (nextOreFarOrEmpty) {
+                                    if (!hasOreInReach(world, player)) {
                                        dropSpawnWaitTicks--;
                                        if (antiXrayHoldTicks > 0) {
                                           antiXrayHoldTicks--;
@@ -1118,7 +1120,12 @@ public final class AutoMinerEngine {
                               }
                            }
 
-                           if (sectorEscaping || veinQueue.isEmpty() || !tickOreMining(client, player, world, config)) {
+                           if (!sectorEscaping
+                              && !veinQueue.isEmpty()
+                              && shouldCollectBeforeOre(player, world, config)
+                              && handleCollectDrops(client, player, world, config, 10.0)) {
+                              updateWalkStuckDetector(client, player, world, config);
+                           } else if (sectorEscaping || veinQueue.isEmpty() || !tickOreMining(client, player, world, config)) {
                               if (sectorEscaping || !handleCollectDrops(client, player, world, config, 10.0)) {
                                  tickTunnelMining(client, player, world, config);
                                  updateWalkStuckDetector(client, player, world, config);
@@ -1416,6 +1423,7 @@ public final class AutoMinerEngine {
       detail = "";
       veinQueue.clear();
       ignoredDropIds.clear();
+      dropFailCount.clear();
       recentMinedOres.clear();
       pendingDropZones.clear();
       pendingDropZoneBornTick.clear();
@@ -2971,7 +2979,7 @@ public final class AutoMinerEngine {
          }
 
          if (!config.returnAfterDeath || !mineHomeSaved) {
-            stop(client, "§b[AutoMiner] §cPostać zginęła. Kopanie zatrzymane.");
+            stop(client, "§b[AutoMiner] §cPostać zginęła. Kopanie zatrzymane." + (config.returnAfterDeath ? " §7Kopalnia nie była jeszcze zapisana." : ""));
             return true;
          }
 
@@ -3428,7 +3436,16 @@ public final class AutoMinerEngine {
          || isTempBlocked(activeOreTarget)
          || !config.isTargetOreBlock(world.getBlockState(activeOreTarget).getBlock())
          || !isSafeToBreak(world, activeOreTarget, config)) {
-         activeOreTarget = pickBestOreTarget(world, player, eye);
+         activeOreTarget = pickBestOreTarget(world, player, eye, null);
+         nextOreCheckTick = tickCounter + 10L;
+      } else if (tickCounter >= nextOreCheckTick) {
+         // Po drodze mogła się odsłonić bliższa ruda.
+         nextOreCheckTick = tickCounter + 10L;
+         BlockPos closer = pickBestOreTarget(world, player, eye, activeOreTarget);
+         if (closer != null && !closer.equals(activeOreTarget)) {
+            activeOreTarget = closer;
+            path.clear();
+         }
       }
 
       BlockPos targetOre = activeOreTarget;
@@ -3555,22 +3572,59 @@ public final class AutoMinerEngine {
       return false;
    }
 
-   private static boolean isNextVeinOreFarFrom(BlockPos origin, double maxDist) {
-      if (origin != null && !veinQueue.isEmpty()) {
-         double maxSq = maxDist * maxDist;
-         double bestSq = Double.MAX_VALUE;
+   private static boolean hasOreInReach(World world, ClientPlayerEntity player) {
+      Vec3d eye = player.getEyePos();
+      for (BlockPos ore : veinQueue) {
+         if (isOreInReach(world, player, eye, ore)) {
+            return true;
+         }
+      }
 
-         for (BlockPos ore : veinQueue) {
-            double dSq = ore.getSquaredDistance(origin);
-            if (dSq < bestSq) {
-               bestSq = dSq;
+      return false;
+   }
+
+   private static boolean hasFreshDrop(ClientWorld world, AutoMinerConfig config, BlockPos pos) {
+      return pos != null
+         && !world.getEntitiesByClass(
+               ItemEntity.class, new Box(pos).expand(1.5, 3.0, 1.5), e -> !e.isRemoved() && e.getItemAge() < 40 && isValuableOreDrop(e, config)
+            )
+            .isEmpty();
+   }
+
+   /**
+    * Czy najpierw podnieść to, co leży, zamiast iść po następną rudę. Rudę w zasięgu ręki bot kopie od razu,
+    * bo świeżego przedmiotu i tak nie da się podnieść przez pół sekundy. Zanim odejdzie, zbiera wszystko.
+    */
+   private static boolean shouldCollectBeforeOre(ClientPlayerEntity player, ClientWorld world, AutoMinerConfig config) {
+      if (!config.collectOreDrops) {
+         return false;
+      }
+
+      ItemEntity nearest = null;
+      double nearestSq = Double.MAX_VALUE;
+      for (ItemEntity e : world.getEntitiesByClass(
+         ItemEntity.class, player.getBoundingBox().expand(10.0, 6.0, 10.0), ex -> !ex.isRemoved() && !isDropIgnored(ex.getId()) && isValuableOreDrop(ex, config)
+      )) {
+         if (canInventoryAcceptItem(player, e.getStack())) {
+            if (e.getId() == activeDropEntityId) {
+               return true;
+            }
+
+            double distSq = player.squaredDistanceTo(e);
+            if (distSq < nearestSq) {
+               nearestSq = distSq;
+               nearest = e;
             }
          }
-
-         return bestSq > maxSq;
-      } else {
-         return true;
       }
+
+      return nearest != null && (nearest.getItemAge() >= 10 && nearestSq <= 4.0 || !hasOreInReach(world, player));
+   }
+
+   /** Nieudane podejście: krótka przerwa i jeszcze dwie próby z innego miejsca, dopiero potem rezygnacja. */
+   private static void giveUpDrop(ItemEntity drop) {
+      int fails = dropFailCount.merge(drop.getId(), 1, Integer::sum);
+      ignoredDropIds.put(drop.getId(), tickCounter + (fails < 3 ? 20L : 6000L));
    }
 
    private static boolean canInventoryAcceptItem(ClientPlayerEntity player, ItemStack incoming) {
@@ -3705,7 +3759,7 @@ public final class AutoMinerEngine {
                   }
 
                   if (dropPickupTicks > 180) {
-                     ignoredDropIds.put(nearestDrop.getId(), tickCounter + 220L);
+                     giveUpDrop(nearestDrop);
                      resetActiveDropState();
                      path.clear();
                      continue;
@@ -3866,7 +3920,7 @@ public final class AutoMinerEngine {
                               return true;
                            }
 
-                           ignoredDropIds.put(nearestDrop.getId(), tickCounter + 120L);
+                           giveUpDrop(nearestDrop);
                            resetActiveDropState();
                            path.clear();
                            continue;
@@ -4543,6 +4597,7 @@ public final class AutoMinerEngine {
 
                if (activeDropEntityId != -1) {
                   ignoredDropIds.put(activeDropEntityId, tickCounter + 160L);
+                  dropFailCount.merge(activeDropEntityId, 1, Integer::sum);
                   resetActiveDropState();
                }
 
@@ -5750,6 +5805,13 @@ public final class AutoMinerEngine {
       scanNeighborsAfterBreak(world, immutable, config);
    }
 
+   /** Przedmiot pojawia się dopiero po odpowiedzi serwera, więc przy dużym pingu trzeba czekać dłużej. */
+   private static int dropWaitTicks(ClientPlayerEntity player) {
+      ClientPlayNetworkHandler net = MinecraftClient.getInstance().getNetworkHandler();
+      PlayerListEntry self = net == null || player == null ? null : net.getPlayerListEntry(player.getUuid());
+      return MathHelper.clamp(5 + (self == null ? 0 : self.getLatency()) / 40, 5, 20);
+   }
+
    private static void recordBrokenOreForDrops(
       ClientPlayerEntity player, BlockPos brokenPos, OreType brokenOreType, AutoMinerConfig config, int curNonJunkCount
    ) {
@@ -5761,54 +5823,138 @@ public final class AutoMinerEngine {
 
       veinQueue.remove(immutable);
       recentMinedOres.put(immutable, tickCounter + 200L);
-      pendingDropZones.put(immutable, tickCounter + 200L);
+      pendingDropZones.put(immutable, tickCounter + 1200L);
       pendingDropZoneBornTick.put(immutable, tickCounter);
-      if (veinQueue.isEmpty()) {
-         boolean alreadyReceived = prevTickNonJunkCount >= 0 && curNonJunkCount > prevTickNonJunkCount;
-         if (!alreadyReceived && config.collectOreDrops && hasAnyRoomForDrops(player, config)) {
-            dropSpawnWaitBaseline = prevTickNonJunkCount >= 0 ? prevTickNonJunkCount : curNonJunkCount;
-            dropSpawnWaitPos = immutable;
-            dropSpawnWaitTicks = 3;
-         }
+      boolean alreadyReceived = prevTickNonJunkCount >= 0 && curNonJunkCount > prevTickNonJunkCount;
+      if (!alreadyReceived && config.collectOreDrops && hasAnyRoomForDrops(player, config)) {
+         dropSpawnWaitBaseline = prevTickNonJunkCount >= 0 ? prevTickNonJunkCount : curNonJunkCount;
+         dropSpawnWaitPos = immutable;
+         dropSpawnWaitTicks = dropWaitTicks(player);
+      }
 
+      if (veinQueue.isEmpty()) {
          antiXrayHoldTicks = Math.max(antiXrayHoldTicks, 2);
       }
    }
 
-   private static BlockPos pickBestOreTarget(World world, ClientPlayerEntity player, Vec3d eye) {
+   /** Czy tę rudę można kopać od razu, bez robienia kroku. */
+   private static boolean isOreInReach(World world, ClientPlayerEntity player, Vec3d eye, BlockPos ore) {
+      return eye.squaredDistanceTo(Vec3d.ofCenter(ore)) <= 18.0625 && findVisibleAimPoint(world, player, eye, ore) != null;
+   }
+
+   /**
+    * Ruda, do której jest najbliżej: najpierw ta w zasięgu ręki, potem ta z najkrótszą drogą razem
+    * z kopaniem. Obecny cel zmienia się tylko na wyraźnie bliższy, żeby bot nie biegał w kółko.
+    */
+   private static BlockPos pickBestOreTarget(World world, ClientPlayerEntity player, Vec3d eye, BlockPos current) {
       BlockPos best = null;
       double bestScore = Double.MAX_VALUE;
       Vec3d look = player.getRotationVec(1.0F);
 
       for (BlockPos pos : veinQueue) {
-         Vec3d center = Vec3d.ofCenter(pos);
-         double dist = Math.sqrt(eye.squaredDistanceTo(center));
-         double score = dist;
-         if (dist <= 4.25 && findVisibleAimPoint(world, player, eye, pos) != null) {
-            score = dist - 8.0;
-         }
+         if (isOreInReach(world, player, eye, pos)) {
+            if (pos.equals(current)) {
+               return current;
+            }
 
-         if (dist > 0.05) {
-            Vec3d toOre = center.subtract(eye).normalize();
-            double dot = MathHelper.clamp(look.dotProduct(toOre), -1.0, 1.0);
-            double angleDeg = Math.toDegrees(Math.acos(dot));
-            score += angleDeg * 0.018;
-         }
-
-         OreType type = OreType.fromBlock(world.getBlockState(pos).getBlock());
-         if (type == OreType.ANCIENT_DEBRIS) {
-            score--;
-         } else if (type == OreType.DIAMOND || type == OreType.EMERALD) {
-            score -= 0.8;
-         }
-
-         if (score < bestScore) {
-            bestScore = score;
-            best = pos;
+            Vec3d toOre = Vec3d.ofCenter(pos).subtract(eye);
+            double dist = toOre.length();
+            double turn = dist > 0.05 ? Math.acos(MathHelper.clamp(look.dotProduct(toOre) / dist, -1.0, 1.0)) : 0.0;
+            double score = dist + turn * 0.35;
+            if (score < bestScore) {
+               bestScore = score;
+               best = pos;
+            }
          }
       }
 
-      return best;
+      if (best != null) {
+         return best;
+      }
+
+      Map<BlockPos, Double> costs = oreWalkCosts(world, player.getBlockPos());
+      for (Entry<BlockPos, Double> e : costs.entrySet()) {
+         if (e.getValue() < bestScore) {
+            bestScore = e.getValue();
+            best = e.getKey();
+         }
+      }
+
+      if (best == null) {
+         if (current != null) {
+            return current;
+         }
+
+         for (BlockPos pos : veinQueue) {
+            double dist = eye.squaredDistanceTo(Vec3d.ofCenter(pos));
+            if (dist < bestScore) {
+               bestScore = dist;
+               best = pos;
+            }
+         }
+
+         return best;
+      }
+
+      return current != null && costs.getOrDefault(current, Double.MAX_VALUE) <= bestScore + 1.5 ? current : best;
+   }
+
+   /** Jedno przeszukanie od gracza liczy koszt dojścia do wszystkich znanych rud w pobliżu. */
+   private static Map<BlockPos, Double> oreWalkCosts(World world, BlockPos start) {
+      AutoMinerConfig config = AutoMinerClient.getConfig();
+      Map<BlockPos, Double> costs = new HashMap<>();
+      int anchor = Math.abs(start.getY() - baseY) <= 4 ? baseY : start.getY();
+      int minY = Math.min(anchor - 3, start.getY());
+      int maxY = Math.max(anchor + 4, start.getY());
+      PriorityQueue<AStarNode> open = new PriorityQueue<>(Comparator.comparingDouble(AStarNode::f));
+      Map<BlockPos, Double> gScore = new HashMap<>();
+      open.add(new AStarNode(start, 0.0, 0.0));
+      gScore.put(start, 0.0);
+      double bestCost = Double.MAX_VALUE;
+      int visited = 0;
+
+      while (!open.isEmpty() && visited < 500) {
+         AStarNode node = open.poll();
+         BlockPos cur = node.pos;
+         if (node.g > gScore.getOrDefault(cur, Double.MAX_VALUE) + 1.0E-6) {
+            continue;
+         }
+
+         // Zapas 4: potrzebny jest też koszt obecnego celu, a nie tylko najbliższej rudy.
+         if (node.g > bestCost + 4.0 || node.g >= 18.0) {
+            break;
+         }
+
+         visited++;
+         for (BlockPos ore : veinQueue) {
+            double dx = cur.getX() - ore.getX();
+            double dy = cur.getY() + 1.12 - ore.getY();
+            double dz = cur.getZ() - ore.getZ();
+            double distSq = dx * dx + dy * dy + dz * dz;
+            if (distSq <= 13.69) {
+               double cost = node.g + Math.sqrt(distSq) * 0.8;
+               if (cost < costs.getOrDefault(ore, Double.MAX_VALUE)) {
+                  costs.put(ore, cost);
+                  bestCost = Math.min(bestCost, cost);
+               }
+            }
+         }
+
+         for (Direction dir : HORIZONTAL_DIRS) {
+            for (int dy = 1; dy >= -3; dy--) {
+               BlockPos next = cur.offset(dir).up(dy);
+               if (next.getY() >= minY && next.getY() <= maxY && canStepBetween(world, cur, next, config)) {
+                  double g = node.g + 0.65 + countBlocksToBreakForStep(world, cur, next) * 0.55 + (dy != 0 ? 0.25 : 0.0);
+                  if (g < gScore.getOrDefault(next, Double.MAX_VALUE)) {
+                     gScore.put(next, g);
+                     open.add(new AStarNode(next, g, g));
+                  }
+               }
+            }
+         }
+      }
+
+      return costs;
    }
 
    private static void scanNeighborsAfterBreak(ClientWorld world, BlockPos brokenPos, AutoMinerConfig config) {

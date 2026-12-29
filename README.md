@@ -131,18 +131,20 @@ Sam kopie tunele i żyły rud w zwykłym Minecrafcie. Kod jest w folderze `autom
 
 1. Zainstaluj [Fabric Loader](https://fabricmc.net/use/installer/) i [Fabric API](https://modrinth.com/mod/fabric-api)
    dla Minecrafta 1.21.11.
-2. Pobierz [`autominer-3.0.0+1.21.11.jar`](download/autominer-3.0.0%2B1.21.11.jar) do folderu `.minecraft/mods`.
+2. Pobierz [`autominer-3.1.0+1.21.11.jar`](download/autominer-3.1.0%2B1.21.11.jar) do folderu `.minecraft/mods`.
    Starszą wersję AutoMinera usuń z tego folderu. Ustawienia zostaną.
 
 ### Użycie
 
 - **M** otwiera okno moda, **K** włącza i wyłącza kopanie. Klawisze zmienisz w sterowaniu gry.
-- Na starcie mod zapisuje kopalnię jako dom numer 5 przez `/sethome`.
-- Przy pełnym ekwipunku idzie na dom numer 3, odkłada rudy do skrzynki i wraca na dom numer 5. Numery zmienisz
+- Przy pełnym ekwipunku mod zapisuje kopalnię jako dom numer 5 przez `/sethome`, idzie na dom numer 3, odkłada
+  rudy do skrzynki i wraca na dom numer 5. Numery zmienisz
   w zakładce **Domy**.
 - Skrzynkę zaznaczysz tak: stań przy niej, patrz na nią, naciśnij **M**, a w zakładce **Domy** kliknij
   **Zaznacz skrzynkę, na którą patrzę**. Dom numer 3 zapisz wcześniej sam, stojąc obok niej.
-- Po śmierci mod wraca na dom numer 5. Gdy powrót się nie uda, przestaje kopać, żeby nie zniszczyć bazy.
+- Mod kopie najpierw rudę, do której ma najbliżej, i zbiera urobek, zanim pójdzie dalej.
+- Po śmierci mod wraca na dom numer 5, czyli w miejsce sprzed ostatniego kursu. Przed pierwszym kursem ten dom nie
+  jest zapisany, więc wtedy przestaje kopać. Tak samo, gdy powrót się nie uda.
 - Mod nie rozwiązuje captchy.
 
 ### Budowanie

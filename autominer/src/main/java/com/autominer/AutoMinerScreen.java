@@ -191,7 +191,7 @@ public class AutoMinerScreen extends Screen {
       Ui.round(ctx, this.left, this.top, w, this.panelH, Ui.SIDE);
       Ui.sprite(ctx, "logo", this.left + 9, this.top + 8, 18, 18, -1);
       Ui.text(ctx, "AutoMiner", Ui.Font.BOLD, this.left + 32, this.top + 9, Ui.TEXT);
-      Ui.text(ctx, "3.0", Ui.Font.SMALL, this.left + 32, this.top + 19, Ui.DIM);
+      Ui.text(ctx, "3.1", Ui.Font.SMALL, this.left + 32, this.top + 19, Ui.DIM);
       int bottom = this.top + this.panelH - 62;
       int row = Math.min(26, (bottom - this.top - 36) / Tab.values().length);
       int y = this.top + 36;
@@ -431,15 +431,14 @@ public class AutoMinerScreen extends Screen {
 
    private void homes(DrawContext ctx) {
       this.caption(ctx, "Kopalnia");
-      this.toggle(ctx, "Zapisz kopalnię na starcie", "Mod sam wpisuje /sethome i klika ten dom", this.cfg.saveHomeOnStart, v -> this.cfg.saveHomeOnStart = v);
-      this.stepper(ctx, "Numer domu kopalni", "Ten dom jest nadpisywany", this.cfg.mineHome, "", 1, 27, v -> {
+      this.stepper(ctx, "Numer domu kopalni", "Zapisywany tuż przed wyjściem do skrzynki", this.cfg.mineHome, "", 1, 27, v -> {
          if (v != this.cfg.baseHome) {
             this.cfg.mineHome = v;
          } else {
             this.toast("§cTen numer ma już dom przy skrzynce");
          }
       });
-      this.toggle(ctx, "Wróć tam po śmierci", "Odradza się i kopie dalej", this.cfg.returnAfterDeath, v -> this.cfg.returnAfterDeath = v);
+      this.toggle(ctx, "Wróć tam po śmierci", "Do ostatnio zapisanego miejsca", this.cfg.returnAfterDeath, v -> this.cfg.returnAfterDeath = v);
       this.cy += 4;
       this.caption(ctx, "Skrzynka na rudy");
       this.toggleStep(ctx, "Zanoś rudy do skrzynki", "Gdy ekwipunek jest pełny i ma tyle stosów rud", this.cfg.autoStashGold, v -> this.cfg.autoStashGold = v, this.cfg.stashGoldThresholdStacks, " st.", 1, 27, v -> this.cfg.stashGoldThresholdStacks = v);

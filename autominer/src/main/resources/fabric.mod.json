@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "id": "autominer",
+  "version": "${version}",
+  "name": "AutoMiner",
+  "description": "Automatyczne kopanie tuneli i żył rud: domy z numerami, skrzynka w bazie, ochrona i statystyki.",
+  "license": "MIT",
+  "icon": "assets/autominer/icon.png",
+  "environment": "client",
+  "entrypoints": { "client": ["com.autominer.AutoMinerClient"] },
+  "mixins": [{ "config": "autominer.client.mixins.json", "environment": "client" }],
+  "depends": { "fabricloader": ">=0.18.1", "minecraft": "~1.21.11", "java": ">=21", "fabric-api": "*" }
+}

@@ -1,9 +1,9 @@
 [package]
 name = "konta"
-version = "2.4.2"
+version = "2.5.0"
 edition = "2024"
 license = "MIT"
-description = "Kilka kont Minecraft 1.21.11 bez okna gry, z osobnym proxy i farma jablek"
+description = "Kilka kont Minecraft 1.21.11 bez okna gry, z osobnym proxy i kopaniem rud"
 
 [lib]
 path = "src/lib.rs"

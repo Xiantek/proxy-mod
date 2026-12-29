@@ -1,5 +1,5 @@
 //! Rozpoznaje, ze serwer sprawdza, czy gra czlowiek. Konto niczego wtedy nie klika:
-//! farma czeka, okno captchy zostaje otwarte, a przejsc ja musi czlowiek w Minecrafcie.
+//! kopanie czeka, okno captchy zostaje otwarte, a przejsc ja musi czlowiek w Minecrafcie.
 use crate::engine::{Core, Kind};
 use crate::items;
 use crate::text::{has, normalize, of};
@@ -44,22 +44,22 @@ impl Core {
         let text = normalize(text);
         if has(&text, &PASSED) && !has(&text, &FAILED) {
             self.captcha.text_until = 0;
-        } else if asks(&text) && !(chat && self.has_farm_items()) {
+        } else if asks(&text) && !(chat && self.has_mine_items()) {
             self.captcha.text_until = self.captcha.clock + TEXT_LASTS;
         }
     }
 
     pub fn captcha_tick(&mut self) {
         self.captcha.clock += 1;
-        // Mapy blisko postaci albo w rece, a rzeczy z farmy brak: tak wyglada pokoj z obrazkami.
+        // Mapy blisko postaci albo w rece, a kilofa brak: tak wyglada pokoj z obrazkami.
         let in_hand = |s: &usize| self.state.inventory.get(*s).is_some_and(|i| items::name(i) == "filled_map");
         // Przedmiot do wyboru trybu to juz lobby, a tam mapy na scianach sa ozdoba.
-        let maps = self.cfg.farm.on && !self.has_farm_items() && self.selector().is_none() && (self.state.maps_near() || (36..46).any(|s| in_hand(&s)));
+        let maps = self.cfg.dig.on && !self.has_mine_items() && self.selector().is_none() && (self.state.maps_near() || (36..46).any(|s| in_hand(&s)));
         self.captcha.maps = if maps { self.captcha.maps + 1 } else { 0 };
         let window = self.state.window.as_ref().is_some_and(|w| title(&normalize(&of(&w.title))));
         let now = window || self.captcha.clock < self.captcha.text_until || self.captcha.maps >= MAPS_AFTER;
         if now && !self.captcha.on && self.local.is_none() {
-            self.log(Kind::Farm, "Wymagana captcha. Kliknij „Otwórz w Minecrafcie” i przejdź ją");
+            self.log(Kind::Mine, "Wymagana captcha. Kliknij „Otwórz w Minecrafcie” i przejdź ją");
         }
         self.captcha.on = now;
     }
@@ -79,7 +79,7 @@ mod tests {
         assert!(a("Wybierz slot z figurą: trójkąt"));
         assert!(a("Kucnij przy obrazku, na którym jest koło"));
         assert!(a("§cWeryfikacja AntyBot"));
-        for s in ["Large Chest", "Skrzynia", "Wybierz tryb", "Kliknij, aby kupić", "Zaloguj się: /login <hasło>", "Farmi", "Rynek (1/20)"] {
+        for s in ["Large Chest", "Skrzynia", "Wybierz tryb", "Kliknij, aby kupić", "Zaloguj się: /login <hasło>", "Kopie", "Rynek (1/20)"] {
             assert!(!t(s) && !a(s), "{s}");
         }
     }

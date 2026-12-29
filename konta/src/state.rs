@@ -5,9 +5,11 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
+use crate::data::GAME;
 use crate::nbt;
 use crate::proto::{Dir, Phase, Raw, Reader, Res, Val, decode, encode, some_items};
-use crate::world::{Vec3, World};
+use crate::text::of;
+use crate::world::{Pos, Vec3, World};
 
 /// Zbior pakietow, z ktorych kazdy nadpisuje jakies klucze. Zbedne znikaja, wiec nie rosnie bez konca.
 pub struct Latest<K>(Vec<(Raw, Vec<K>)>);
@@ -61,6 +63,18 @@ pub struct Entity {
     equipment: Latest<i64>,
     effects: Latest<i64>,
     leash: Option<Raw>,
+    /// Przedmiot lezacy na ziemi.
+    item: Val,
+    invisible: bool,
+}
+
+/// Inny gracz w poblizu.
+pub struct Neighbor {
+    pub name: String,
+    pub pos: Vec3,
+    pub invisible: bool,
+    /// Jest na liscie graczy (Tab). Postacie sterowane przez serwer zwykle na niej nie sa.
+    pub listed: bool,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -128,6 +142,7 @@ struct Score {
 struct Boss {
     add: Raw,
     updates: Latest<i64>,
+    title: String,
 }
 
 struct Riders {
@@ -168,6 +183,8 @@ pub struct State {
     pub held: usize,
     /// Efekty gracza: id i sila.
     pub effects: HashMap<i64, i64>,
+    /// Cechy gracza policzone razem z dodatkami, np. generic.movement_speed. Bez dodatku za sprint.
+    attributes: HashMap<String, f64>,
     pub inventory: Bag,
     pub window: Option<Window>,
     pub cursor: Val,
@@ -227,6 +244,62 @@ impl State {
         !self.maps.is_empty() && self.entities.values().any(|e| frame(e) && near(e))
     }
 
+    /// Cecha gracza albo podana wartosc, gdy serwer jej nie przyslal.
+    pub fn attribute(&self, name: &str, default: f64) -> f64 {
+        self.attributes.get(name).copied().unwrap_or(default)
+    }
+
+    fn near<'a>(&'a self, kind: i64) -> impl Iterator<Item = (i64, &'a Entity, Vec3)> {
+        self.entities.iter().filter(move |(_, e)| e.spawn.get("type").int() == kind).map(|(id, e)| (*id, e, vec(&e.spawn)))
+    }
+
+    /// Przedmioty na ziemi: numer, miejsce i zawartosc.
+    pub fn drops(&self) -> impl Iterator<Item = (i64, Vec3, &Val)> {
+        self.near(GAME.entities.item).filter(|(_, e, _)| real(&e.item).is_some()).map(|(id, e, at)| (id, at, &e.item))
+    }
+
+    pub fn neighbors(&self) -> impl Iterator<Item = Neighbor> {
+        self.near(GAME.entities.player).map(|(_, e, pos)| {
+            let known = self.players.get(&e.spawn.get("objectUUID").uuid());
+            let name = known.map_or("", |p| p.get("player").get("name").str());
+            Neighbor { name: if name.is_empty() { "?".into() } else { name.into() }, pos, invisible: e.invisible, listed: known.is_some() }
+        })
+    }
+
+    /// Cos spada w tej kolumnie, np. piasek.
+    pub fn falling_at(&self, at: Pos) -> bool {
+        self.near(GAME.entities.falling_block).any(|(_, _, p)| {
+            let p = p.floor();
+            (p.0, p.2) == (at.0, at.2) && (at.1 - 1..at.1 + 5).contains(&p.1)
+        })
+    }
+
+    /// Napisy z paskow na gorze ekranu.
+    pub fn boss_titles(&self) -> impl Iterator<Item = &str> {
+        self.bosses.iter().map(|(_, b)| b.title.as_str())
+    }
+
+    /// Czy to miejsce lezy w granicach swiata.
+    pub fn inside_border(&self, x: f64, z: f64) -> bool {
+        let get = |name: &str| self.single.get(name).and_then(|r| read(r).ok());
+        let Some(b) = get("initialize_world_border") else { return true };
+        let center = get("world_border_center").unwrap_or_else(|| b.clone());
+        let size = get("world_border_size").map(|s| s.get("diameter").num()).or_else(|| get("world_border_lerp_size").map(|s| s.get("newDiameter").num()));
+        let half = size.unwrap_or(b.get("newDiameter").num()) / 2.0;
+        half <= 0.0 || (x - center.get("x").num()).abs() < half && (z - center.get("z").num()).abs() < half
+    }
+
+    pub fn world_name(&self) -> &str {
+        self.login.get("worldState").get("name").str()
+    }
+
+    /// Poziom zaklecia na przedmiocie. Numery zaklec ustala serwer.
+    pub fn enchant(&self, item: &Val, name: &str) -> i64 {
+        let list = crate::items::component(item, "enchantments").map_or(&[][..], |c| c.get("enchantments").list());
+        let is = |id: i64| self.registry_name("minecraft:enchantment", id).is_some_and(|n| n.trim_start_matches("minecraft:") == name);
+        list.iter().find(|e| is(e.get("id").int())).map_or(0, |e| e.get("level").int())
+    }
+
     pub fn entity_id(&self) -> i64 {
         if self.login.is_null() { -1 } else { self.login.get("entityId").int() }
     }
@@ -280,6 +353,10 @@ impl State {
     pub fn registry_entry(&self, registry: &str, index: i64) -> Option<Value> {
         let (_, value) = self.config.registries.get(registry)?.get(usize::try_from(index).ok()?)?;
         (!value.is_null()).then(|| nbt::simple(value.bin()))
+    }
+
+    fn registry_name(&self, registry: &str, index: i64) -> Option<&str> {
+        self.config.registries.get(registry)?.get(usize::try_from(index).ok()?).map(|(n, _)| n.as_str())
     }
 
     fn set_dimension(&mut self) {
@@ -433,6 +510,9 @@ impl State {
                     self.myself.meta = old.meta;
                 }
                 self.effects.clear();
+                if keep & 1 == 0 {
+                    self.attributes.clear();
+                }
                 self.riders.clear();
                 self.window = None;
                 self.single.remove("camera");
@@ -579,10 +659,26 @@ impl State {
             }
             "entity_metadata" => {
                 if let Some(e) = self.entity(id) {
+                    for m in p.get("metadata").list() {
+                        match m.get("type").str() {
+                            "item_stack" if e.spawn.get("type").int() == GAME.entities.item => e.item = m.get("value").clone(),
+                            "byte" if m.get("key").int() == 0 => e.invisible = m.get("value").int() & 0x20 != 0,
+                            _ => {}
+                        }
+                    }
                     e.meta.add(raw, p.get("metadata").list().iter().map(|m| m.get("key").int()).collect());
                 }
             }
             "entity_update_attributes" => {
+                if id == self.entity_id() {
+                    for a in p.get("properties").list() {
+                        let mods = || a.get("modifiers").list().iter().filter(|m| m.get("uuid").str() != "minecraft:sprinting");
+                        let part = |op: i64| mods().filter(move |m| m.get("operation").int() == op).map(|m| m.get("amount").num());
+                        let base = a.get("value").num() + part(0).sum::<f64>();
+                        let all = part(2).fold(base * (1.0 + part(1).sum::<f64>()), |v, m| v * (1.0 + m));
+                        self.attributes.insert(a.get("key").str().to_owned(), all);
+                    }
+                }
                 if let Some(e) = self.entity(id) {
                     e.attributes.add(raw, p.get("properties").list().iter().map(|a| format!("{:?}", a.get("key"))).collect());
                 }
@@ -659,10 +755,15 @@ impl State {
                 match p.get("action").int() {
                     0 => {
                         self.bosses.retain(|(u, _)| *u != uuid);
-                        self.bosses.push((uuid, Boss { add: raw.clone(), updates: Latest::default() }));
+                        self.bosses.push((uuid, Boss { add: raw.clone(), updates: Latest::default(), title: of(p.get("title")) }));
                     }
                     1 => self.bosses.retain(|(u, _)| *u != uuid),
-                    n => self.bosses.iter_mut().filter(|(u, _)| *u == uuid).for_each(|(_, b)| b.updates.add(raw, vec![n])),
+                    n => self.bosses.iter_mut().filter(|(u, _)| *u == uuid).for_each(|(_, b)| {
+                        if n == 3 {
+                            b.title = of(p.get("title"));
+                        }
+                        b.updates.add(raw, vec![n]);
+                    }),
                 }
             }
             "tracked_waypoint" => {

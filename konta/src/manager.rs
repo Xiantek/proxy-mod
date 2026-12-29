@@ -9,7 +9,7 @@ use crate::engine::{self, Cmd, Handle, Notify, PACK_PORT, Status};
 use crate::history::{History, minute};
 use crate::launch;
 use crate::net::{self, Fail, Net};
-use crate::store::{AccountCfg, FIRST_PORT, FarmCfg, Store};
+use crate::store::{AccountCfg, FIRST_PORT, MineCfg, Store};
 
 /// Serwery ograniczaja wejscia z jednego adresu do jednego na kilka sekund.
 const STAGGER: Duration = Duration::from_secs(5);
@@ -167,8 +167,8 @@ impl Manager {
         self.accounts.lock().unwrap().iter().filter(|(_, h)| h.view().status != Status::Stopped).map(|(id, _)| id.clone()).collect()
     }
 
-    pub fn farm(&self, id: &str, on: bool) {
-        self.store.update(id, |c| c.farm.on = on);
+    pub fn mine(&self, id: &str, on: bool) {
+        self.store.update(id, |c| c.dig.on = on);
         self.push(id);
     }
 
@@ -178,13 +178,13 @@ impl Manager {
         }
     }
 
-    /// Te same ustawienia farmy na podanych kontach. Wlaczenie farmy zostaje, jak bylo.
-    pub fn set_farm(&self, ids: &[String], farm: &FarmCfg) {
-        let mut farm = farm.clone();
-        farm.fix();
+    /// Te same ustawienia kopania na podanych kontach. Wlaczenie kopania zostaje, jak bylo.
+    pub fn set_mine(&self, ids: &[String], dig: &MineCfg) {
+        let mut dig = dig.clone();
+        dig.fix();
         self.store.change(|d| {
             for a in d.accounts.iter_mut().filter(|a| ids.contains(&a.id)) {
-                a.farm = FarmCfg { on: a.farm.on, ..farm.clone() };
+                a.dig = MineCfg { on: a.dig.on, ..dig.clone() };
             }
         });
         ids.iter().for_each(|id| self.push(id));
@@ -208,7 +208,6 @@ impl Manager {
         }
         let data = self.store.data();
         let game = data.game.ok_or("Najpierw zapamiętaj grę w Ustawieniach programu")?;
-        launch::apple_bot(&game, &cfg.farm);
         launch::open(&game, cfg.port, data.ram)
     }
 

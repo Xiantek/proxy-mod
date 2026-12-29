@@ -134,10 +134,11 @@ fn zapis_kont() {
     assert_eq!(again.data().accounts, s.data().accounts);
     // Plik z poprzedniej wersji.
     let old = dir.join("stare.json");
-    std::fs::write(&old, r#"{"accounts":[{"id":"ab12","port":25603,"nick":"Stary","server":"a.pl","proxy":"","password":"x","mode":"","respawn":true,"reconnect":false,"farm":{"on":true,"mode":"sprzedaz","repairCommand":"/napraw","delay":99}}],"game":null}"#).unwrap();
+    std::fs::write(&old, r#"{"accounts":[{"id":"ab12","port":25603,"nick":"Stary","server":"a.pl","proxy":"","password":"x","mode":"","respawn":true,"reconnect":false,"farm":{"on":true,"mode":"sprzedaz","delay":99},"dig":{"ores":["GOLD","GOLD","COAL"],"blocks":["minecraft:Tuff","zle"],"y":900,"repairCommand":"napraw"}}],"game":null}"#).unwrap();
     let from_old = Store::open(&dir.join("nowe"), Some(&old)).unwrap().data();
     let a = &from_old.accounts[0];
-    assert_eq!((a.nick.as_str(), a.farm.delay, a.farm.repair_command.as_str(), a.reconnect, a.farm.eat), ("Stary", 40, "/napraw", false, true));
+    assert_eq!((a.nick.as_str(), a.dig.y, a.dig.repair_command.as_str(), a.reconnect, a.dig.eat, a.dig.on), ("Stary", 250, "/napraw", false, true, false));
+    assert_eq!((a.dig.ores.len(), a.dig.blocks.clone()), (2, vec!["tuff".to_owned()]));
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -148,24 +149,6 @@ fn nieczytelne_proxy_nie_wlacza_polaczenia_bez_proxy() {
     std::fs::write(dir.join("konta.json"), r#"{"accounts":[{"id":"k1","nick":"Ala123","server":"a.pl","proxy":"dpapi:zle"}]}"#).unwrap();
     let store = Store::open(&dir, None).unwrap();
     assert!(konta::net::parse_proxy(&store.account("k1").unwrap().proxy).is_err());
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
-#[test]
-fn apple_bot_w_grze_dostaje_szybkosc_z_aplikacji() {
-    let dir = std::env::temp_dir().join(format!("konta-gra-{}", std::process::id()));
-    let file = dir.join("config/BK-Mods/BK-Apple/config.json");
-    let game = konta::store::SavedGame { exe: String::new(), args: Vec::new(), dir: Some(dir.to_string_lossy().into()), version: String::new() };
-    let farm = konta::store::FarmCfg { delay: 1, ..Default::default() };
-    // Bez moda nic nie powstaje.
-    std::fs::create_dir_all(dir.join("mods")).unwrap();
-    konta::launch::apple_bot(&game, &farm);
-    assert!(!file.exists());
-    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-    std::fs::write(&file, r#"{"tickDelay":2,"turboMode":false,"sellCommand":"ah wystaw 9000"}"#).unwrap();
-    konta::launch::apple_bot(&game, &farm);
-    let now: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
-    assert_eq!(now, serde_json::json!({"tickDelay": 1, "turboMode": true, "sellCommand": "ah wystaw 9000"}));
     std::fs::remove_dir_all(dir).unwrap();
 }
 

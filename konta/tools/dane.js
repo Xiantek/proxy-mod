@@ -38,6 +38,16 @@ mc.blocksArray.forEach((info, index) => {
     if (info.name === 'bubble_column' && !b.metadata) down.push(id)
   }
 })
+// Kopanie: twardosc (-1 nie do zniszczenia), narzedzie (0 zadne, 1 kilof, 2 lopata, 3 siekiera, 4 motyka)
+// i najslabszy material, ktorym cos z bloku wypada (0 obojetnie, 1 drewno, 2 kamien, 3 zelazo, 4 diament).
+const PICKS = ['wooden_pickaxe', 'stone_pickaxe', 'iron_pickaxe', 'diamond_pickaxe'].map(n => mc.itemsByName[n].id)
+const dig = mc.blocksArray.map(b => {
+  const m = b.material || ''
+  // Bloki, ktore wymagaja lepszego materialu, to same bloki pod kilof.
+  const kind = m.startsWith('incorrect_for') || m.includes('mineable/pickaxe') ? 1 : m.includes('mineable/shovel') ? 2 : m.includes('mineable/axe') ? 3 : m.includes('mineable/hoe') ? 4 : 0
+  const tier = !b.harvestTools ? 0 : kind === 1 ? PICKS.findIndex(id => b.harvestTools[id]) + 1 : 1
+  return [b.diggable && b.hardness !== null ? b.hardness : -1, kind, tier]
+})
 const states = {}
 for (const s of ['handshaking', 'status', 'login', 'configuration', 'play']) states[s] = mc.protocol[s]
 const out = {
@@ -45,9 +55,10 @@ const out = {
   protocol: mc.version.version,
   types,
   states,
-  blocks: { names, defaults: mc.blocksArray.map(b => b.defaultState), block, shape, water, solid, shapes, down },
-  items: mc.itemsArray.map(i => [i.id, i.name, i.displayName, i.maxDurability || 0]),
-  foods: mc.foodsArray.map(f => f.id),
+  blocks: { names, defaults: mc.blocksArray.map(b => b.defaultState), block, shape, water, solid, shapes, down, dig },
+  items: mc.itemsArray.map(i => [i.id, i.name, i.displayName, i.maxDurability || 0, i.stackSize]),
+  foods: mc.foodsArray.map(f => [f.id, f.foodPoints]),
+  entities: Object.fromEntries(['item', 'player', 'falling_block'].map(n => [n, mc.entitiesByName[n].id])),
   effects: Object.fromEntries(mc.effectsArray.map(e => [e.name, e.id])),
   language: mc.language
 }

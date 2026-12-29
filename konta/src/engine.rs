@@ -15,19 +15,18 @@ use serde_json::Value;
 use crate::auth;
 use crate::conn::{Conn, ConnEvent};
 use crate::data::GAME;
-use crate::farm::{FarmData, Job, Stats};
 use crate::captcha::Captcha;
 use crate::lobby::LobbyData;
 use crate::items;
 use crate::local::Session;
+use crate::mine::{MineData, Job, Stats, Trip};
 use crate::net::{self, Fail, Net};
-use crate::physics::Body;
+use crate::physics::{Body, Walk};
 use crate::proto::{self, Dir, Phase, Raw, Val, decode, encode, name_of, reid};
-use crate::speed::Speed;
 use crate::state::State;
 use crate::store::{AccountCfg, Store};
-use crate::text::{clean, normalize, of, plain};
-use crate::world::{FACES, Hit, Pos, Vec3, plus};
+use crate::text::{clean, has, normalize, of, plain};
+use crate::world::{Hit, Pos, Vec3};
 
 const TICK: Duration = Duration::from_millis(50);
 const IDLE: Duration = Duration::from_millis(250);
@@ -55,7 +54,7 @@ pub enum Kind {
     Chat,
     Me,
     Error,
-    Farm,
+    Mine,
 }
 
 #[derive(Clone, Debug)]
@@ -77,11 +76,15 @@ pub struct View {
     pub food: i64,
     pub pos: Option<Pos>,
     pub players: usize,
-    pub farm_note: String,
-    /// Farma czeka na cos, co musi zrobic czlowiek.
-    pub farm_trouble: bool,
-    /// Dziesiate czesci liscia na sekunde, potwierdzone przez serwer.
-    pub speed: Option<u32>,
+    pub note: String,
+    /// Kopanie czeka na cos, co musi zrobic czlowiek.
+    pub trouble: bool,
+    /// Serwer wyrzucil konto, bo sprawdza, czy gra czlowiek.
+    pub refused: bool,
+    /// Wysokosc, na ktorej ma isc tunel.
+    pub height: Option<i32>,
+    /// Najblizszy obcy gracz i odleglosc w blokach.
+    pub near: Option<(String, u32)>,
     pub stats: Stats,
     /// Rosnie z kazda nowa linia dziennika.
     pub lines: u64,
@@ -102,6 +105,10 @@ pub enum Cmd {
     Config(Box<AccountCfg>),
     Queue,
     Say(String),
+    /// Jednorazowy kurs do bazy albo jego czesc.
+    Trip(Trip),
+    /// Skrzynka na rudy to ta, na ktora patrzy postac.
+    PickChest,
     Quit,
     #[cfg(test)]
     Crash,
@@ -159,7 +166,7 @@ pub fn spawn(cfg: AccountCfg, door: TcpListener, store: Arc<Store>, notify: Noti
             core = Core::new(cfg, store.clone(), shared.clone(), tx.clone(), notify.clone());
             (core.wanted, core.attempt, core.tries, core.logged) = (old.wanted, old.attempt, old.tries, old.logged);
             core.next_session = old.next_session;
-            core.farm.stats = old.farm.stats;
+            core.mine.stats = old.mine.stats;
             core.lost("Wewnętrzny błąd programu", false);
         }
     })?;
@@ -229,11 +236,17 @@ impl Account {
             }
             c.lobby_tick();
         }
-        crate::farm::tick(&self.core, &mut self.job);
+        crate::mine::tick(&self.core, &mut self.job);
         let mut c = self.core.borrow_mut();
         let c = &mut *c;
+        c.send_walk();
+        if c.ready && c.view != c.wanted_view() && c.quiet() {
+            c.view = c.wanted_view();
+            let settings = quiet_settings(c.look.as_ref(), c.view);
+            c.send("settings", settings);
+        }
         if c.state.vehicle().is_none() {
-            c.body.tick(&mut c.state);
+            c.body.tick(&mut c.state, c.walk);
             c.send_position(false);
         }
         if c.quiet() {
@@ -268,6 +281,13 @@ struct Hands {
     sprint: bool,
     input: bool,
     using: bool,
+}
+
+pub struct Dig {
+    pub pos: Pos,
+    face: usize,
+    progress: f64,
+    slot: usize,
 }
 
 #[derive(Default)]
@@ -317,25 +337,33 @@ pub struct Core {
     loaded: bool,
     /// Ile tickow czekamy na swiat wokol postaci.
     unloaded: u32,
-    pub speed: Speed,
     pub ready: bool,
     sequence: i64,
     pub slot_updates: u64,
     signed: i64,
     hands: Hands,
+    /// Klawisze trzymane przez konto bez okna i blok, ktory wlasnie kopie.
+    pub walk: Walk,
+    walked: Walk,
+    pub dig: Option<Dig>,
+    dig_rest: u32,
+    /// O jaki zasieg swiata poprosilismy serwer.
+    view: i64,
+    look: Option<Val>,
+    refused: bool,
     sent: Sent,
     pub config_version: u64,
     /// Pakiet, ktorym serwer potwierdzil logowanie. Dostaje go tez otwarta gra.
     pub success: Option<Raw>,
-    pub farm: FarmData,
+    pub mine: MineData,
     pub lobby: LobbyData,
     pub captcha: Captcha,
 }
 
 /// Bez okna wystarcza najblizsze kawalki swiata: mniej pamieci i mniej danych z proxy.
-fn quiet_settings(look: Option<&Val>) -> Val {
+fn quiet_settings(look: Option<&Val>, view: i64) -> Val {
     let mut s = map! {
-        "locale" => "pl_pl", "viewDistance" => 2, "chatFlags" => 0, "chatColors" => true, "skinParts" => 127, "mainHand" => 1,
+        "locale" => "pl_pl", "viewDistance" => view, "chatFlags" => 0, "chatColors" => true, "skinParts" => 127, "mainHand" => 1,
         "enableTextFiltering" => false, "enableServerListing" => true, "particleStatus" => "minimal"
     };
     // Z ustawien gry zostawiamy po zamknieciu okna tylko wyglad postaci i jezyk.
@@ -418,16 +446,22 @@ impl Core {
             placed: false,
             loaded: false,
             unloaded: 0,
-            speed: Speed::default(),
             ready: false,
             sequence: 0,
             slot_updates: 0,
             signed: 0,
             hands: Hands::default(),
+            walk: Walk::default(),
+            walked: Walk::default(),
+            dig: None,
+            dig_rest: 0,
+            view: 0,
+            look: None,
+            refused: false,
             sent: Sent::default(),
             config_version: 0,
             success: None,
-            farm: FarmData::default(),
+            mine: MineData::default(),
             lobby: LobbyData::default(),
             captcha: Captcha::default(),
         }
@@ -442,6 +476,7 @@ impl Core {
         (self.bundle, self.placed, self.loaded, self.ready) = (false, false, false, false);
         (self.sequence, self.signed, self.config_version) = (0, 0, 0);
         self.hands = Hands::default();
+        (self.walk, self.walked, self.dig, self.dig_rest) = (Walk::default(), Walk::default(), None, 0);
         self.sent = Sent::default();
         self.success = None;
         self.shared.packs.lock().unwrap().clear();
@@ -485,10 +520,12 @@ impl Core {
             food: if online { s.food } else { 0 },
             pos: (online && self.placed).then(|| s.me.pos.floor()),
             players: if online { s.players.len() } else { 0 },
-            farm_note: self.farm.note.clone(),
-            farm_trouble: self.farm.trouble,
-            speed: self.speed.rate(Instant::now(), self.cfg.farm.leaves_per_second()).filter(|_| online).map(|r| (r * 10.0).round() as u32),
-            stats: self.farm.stats,
+            note: self.mine.note.clone(),
+            trouble: self.mine.trouble,
+            refused: self.refused && self.status == Status::Stopped,
+            height: self.mine.height.filter(|_| online),
+            near: self.mine.near.clone().filter(|_| online),
+            stats: self.mine.stats,
             lines: self.logged,
         };
         let mut shared = self.shared.view.lock().unwrap();
@@ -554,6 +591,7 @@ impl Core {
             Cmd::Start if !self.wanted => {
                 self.wanted = true;
                 self.tries = 0;
+                self.refused = false;
                 self.connect();
             }
             Cmd::Queue if !self.wanted => self.set_status(Status::Waiting, "Czeka na swoją kolej"),
@@ -562,16 +600,19 @@ impl Core {
             Cmd::Crash => panic!("proba"),
             Cmd::Config(cfg) => {
                 let mut old = std::mem::replace(&mut self.cfg, *cfg);
-                // Miejsce farmienia zna najlepiej samo konto.
-                self.cfg.aim = old.aim.take();
+                // Miejsce kopania zna najlepiej samo konto.
+                self.cfg.mine = old.mine.take();
+                if old.dig.on != self.cfg.dig.on {
+                    self.mine.note.clear();
+                    self.mine.trouble = false;
+                    // Czlowiek wlacza kopanie tam, gdzie postac teraz stoi.
+                    self.forget_mine();
+                }
+                if old.dig.way != self.cfg.dig.way || old.dig.height != self.cfg.dig.height {
+                    self.mine.restart = true;
+                    self.forget_mine();
+                }
                 let new = &self.cfg;
-                if old.farm.leaves_per_second() != new.farm.leaves_per_second() {
-                    self.speed = Speed::default();
-                }
-                if old.farm.on != new.farm.on {
-                    self.farm.note.clear();
-                    self.farm.trouble = false;
-                }
                 if old.password != new.password {
                     self.lobby.logins = 0;
                 }
@@ -588,6 +629,24 @@ impl Core {
                 } else if moved && self.status == Status::Stopped {
                     // Blad dotyczyl starych ustawien.
                     self.set_status(Status::Stopped, "");
+                }
+            }
+            Cmd::Trip(trip) => {
+                if !self.quiet() || !self.loaded || !self.has_mine_items() {
+                    self.log(Kind::Info, "Konto musi być na serwerze, bez otwartego okna gry i z kilofem");
+                } else {
+                    (self.mine.trip, self.mine.asked, self.mine.restart) = (trip, true, true);
+                }
+            }
+            Cmd::PickChest => {
+                let hit = self.target().filter(|h| self.status == Status::Online && crate::mine::is_container(GAME.blocks.name(h.state)));
+                match hit {
+                    Some(h) => {
+                        self.cfg.dig.chest = Some(h.pos);
+                        self.store.update(&self.cfg.id, |c| c.dig.chest = Some(h.pos));
+                        self.log(Kind::Mine, format!("Zapisano skrzynkę na rudy: {} {} {}", h.pos.0, h.pos.1, h.pos.2));
+                    }
+                    None => self.log(Kind::Error, "Postać nie patrzy na skrzynkę. Otwórz konto w Minecrafcie, podejdź do skrzynki i patrz na nią"),
                 }
             }
             Cmd::Say(text) => {
@@ -608,7 +667,7 @@ impl Core {
     }
 
     fn drop_all(&mut self, why: &str) {
-        self.farm.restart = true;
+        self.mine.restart = true;
         self.lobby.reset();
         (self.online_since, self.respawn_at) = (None, None);
         if let Some(mut c) = self.conn.take() {
@@ -665,7 +724,12 @@ impl Core {
         self.drop_all(reason);
         self.log(Kind::Error, reason);
         let t = normalize(reason);
-        let banned = t.split(|c: char| !c.is_alphanumeric()).any(|w| w == "ban") || crate::text::has(&t, &["zbanowan", "banned", "whitelist", "white-list", "biala lista"]);
+        // Serwer chce sprawdzic, czy gra czlowiek. Ponawianie tego nie zmieni, a moze skonczyc sie banem.
+        if refuses_bots(&t) && self.wanted {
+            (self.wanted, self.refused) = (false, true);
+            return self.set_status(Status::Stopped, format!("Serwer nie wpuścił konta: weryfikacja. Napisał: „{}”", reason.trim_start_matches("Wyrzucono: ")));
+        }
+        let banned = t.split(|c: char| !c.is_alphanumeric()).any(|w| w == "ban") || has(&t, &["zbanowan", "banned", "whitelist", "white-list", "biala lista"]);
         if !self.wanted {
             return;
         }
@@ -822,7 +886,8 @@ impl Core {
                 let mut brand = Vec::new();
                 proto::put_string(&mut brand, "vanilla");
                 self.send("custom_payload", map! { "channel" => "minecraft:brand", "data" => brand });
-                self.send("settings", quiet_settings(None));
+                self.view = self.wanted_view();
+                self.send("settings", quiet_settings(None, self.view));
             }
             _ => {}
         }
@@ -927,7 +992,7 @@ impl Core {
             "start_configuration" => {
                 self.state.start_config();
                 self.in_phase = Phase::Config;
-                self.farm.restart = true;
+                self.mine.restart = true;
                 self.answer(Reply::Reconfigure);
             }
             "chunk_batch_finished" => self.answer(Reply::Batch),
@@ -939,8 +1004,6 @@ impl Core {
                 self.log(Kind::Info, "Postać zginęła");
                 self.plan_respawn();
             }
-            "block_change" => self.leaves_seen([p.get("type").int() as u32]),
-            "multi_block_change" => self.leaves_seen(p.get("records").list().iter().map(|r| r.int() as i32 as u32 >> 12)),
             "window_items" | "set_slot" | "set_player_inventory" | "set_cursor_item" => self.slot_updates += 1,
             "show_dialog" => {
                 let d = decode(Phase::Play, Dir::Client, raw)?;
@@ -951,15 +1014,6 @@ impl Core {
             _ => {}
         }
         Ok(())
-    }
-
-    fn leaves_seen(&mut self, states: impl IntoIterator<Item = u32>) {
-        for _ in states.into_iter().filter(|s| GAME.blocks.name(*s).contains("leaves")) {
-            // Liscie z tla liczy sama farma.
-            if self.speed.confirmed(Instant::now()) && self.local.is_some() {
-                self.farm.stats.cycles += 1;
-            }
-        }
     }
 
     fn plan_respawn(&mut self) {
@@ -998,8 +1052,6 @@ impl Core {
             self.lobby_message(&text);
             self.captcha_text(&text, kind == "system_chat");
         }
-        let cfg = &self.cfg.farm;
-        self.farm.message(cfg, &text, kind);
     }
 
     /// Serwer rozlacza, gdy nikt nie potwierdza podpisanych wiadomosci. Otwarta gra robi to sama.
@@ -1027,7 +1079,7 @@ impl Core {
 
     fn send_position(&mut self, force: bool) {
         let (me, was) = (self.state.me, &mut self.sent);
-        let flags = map! { "onGround" => me.on_ground, "hasHorizontalCollision" => false };
+        let flags = map! { "onGround" => me.on_ground, "hasHorizontalCollision" => self.body.wall };
         was.idle += 1;
         let far = Vec3::new(me.pos.x - was.pos.x, me.pos.y - was.pos.y, me.pos.z - was.pos.z).len();
         let moved = force || was.idle >= 20 || far > 2e-4;
@@ -1047,7 +1099,30 @@ impl Core {
         }
     }
 
-    // ---- czynnosci, z ktorych korzysta farma ----
+    /// Zasieg swiata, przy ktorym widac graczy tak daleko, jak chce ochrona.
+    fn wanted_view(&self) -> i64 {
+        let d = &self.cfg.dig;
+        // Serwer pokazuje istoty tylko w tym zasiegu, z zapasem na ostrzezenie.
+        if d.on && d.leave_player { (d.player_radius + 20).div_ceil(16) as i64 + 1 } else if d.on { 3 } else { 2 }
+    }
+
+    /// Klawisze trafiaja na serwer tylko przy zmianie, tak jak w grze.
+    fn send_walk(&mut self) {
+        let w = self.walk;
+        let input = w.forward || w.jump;
+        if self.walked == w {
+            return;
+        }
+        let was = std::mem::replace(&mut self.walked, w);
+        if input || was.forward || was.jump {
+            self.send("player_input", map! { "inputs" => map! { "forward" => w.forward, "jump" => w.jump, "sprint" => w.sprint } });
+        }
+        if w.sprint != was.sprint {
+            self.send("entity_action", map! { "entityId" => self.state.entity_id(), "actionId" => if w.sprint { "start_sprinting" } else { "stop_sprinting" }, "jumpBoost" => 0 });
+        }
+    }
+
+    // ---- czynnosci, z ktorych korzysta kopanie ----
 
     pub fn say(&mut self, text: &str) -> bool {
         let text = text.trim();
@@ -1078,9 +1153,12 @@ impl Core {
         }
     }
 
+    /// Serwer dowie sie o tym razem z ruchem na koncu ticku.
     pub fn look(&mut self, yaw: f64, pitch: f64) {
-        (self.state.me.yaw, self.state.me.pitch) = (yaw, pitch);
-        self.send_position(false);
+        // Krotsza droga obrotu, bez skokow o pelne kolo.
+        let was = self.state.me.yaw;
+        let yaw = was + (yaw - was + 180.0).rem_euclid(360.0) - 180.0;
+        (self.state.me.yaw, self.state.me.pitch) = (yaw, pitch.clamp(-90.0, 90.0));
     }
 
     pub fn target(&self) -> Option<Hit> {
@@ -1089,8 +1167,7 @@ impl Core {
 
     /// Blok, na ktory postac patrzylaby pod tym katem.
     pub fn target_at(&self, yaw: f64, pitch: f64) -> Option<Hit> {
-        let p = self.state.me.pos;
-        self.state.world.look(Vec3::new(p.x, p.y + 1.62, p.z), yaw, pitch)
+        self.state.world.look(self.eye(), yaw, pitch)
     }
 
     pub fn swing(&self) {
@@ -1106,28 +1183,96 @@ impl Core {
         self.swing();
     }
 
-    /// Stawia blok na wskazanej scianie.
-    pub fn place(&mut self, hit: &Hit, state: u32) {
-        let at = plus(hit.pos, FACES[hit.face]);
-        self.use_on(hit);
-        self.speed.placed(Instant::now());
-        if self.state.world.state(at) == Some(0) {
-            self.state.world.predict(at, state, self.sequence);
+    /// Jaka czesc bloku znika w jednym ticku przy trzymanym przedmiocie. 1 to od razu caly.
+    pub fn dig_speed(&self, state: u32) -> f64 {
+        let (hard, kind, tier) = GAME.blocks.dig(state);
+        if hard < 0.0 {
+            return 0.0;
+        }
+        let item = self.state.item(self.state.held);
+        let tool = item.and_then(|i| items::tool(items::name(i)));
+        let fits = tool.filter(|t| kind > 0 && t.kind == kind);
+        let mut v = fits.as_ref().map_or(1.0, |t| t.speed);
+        if v > 1.0
+            && let Some(eff) = item.map(|i| self.state.enchant(i, "efficiency")).filter(|e| *e > 0)
+        {
+            v += (eff * eff + 1) as f64;
+        }
+        // Id efektow: 2 pospiech, 3 zmeczenie.
+        if let Some(a) = self.state.effects.get(&2) {
+            v *= 1.0 + 0.2 * (*a as f64 + 1.0);
+        }
+        if let Some(a) = self.state.effects.get(&3) {
+            v *= [0.3, 0.09, 0.0027, 0.00081][(*a).clamp(0, 3) as usize];
+        }
+        v *= self.state.attribute("player.block_break_speed", 1.0);
+        let eye = self.eye().floor();
+        if self.state.world.state(eye).is_some_and(|s| GAME.blocks.water[s as usize] >= 0) {
+            v *= self.state.attribute("submerged_mining_speed", 0.2);
+        }
+        if !self.state.me.on_ground {
+            v /= 5.0;
+        }
+        let harvest = tier == 0 || fits.is_some_and(|t| t.tier >= tier);
+        if hard == 0.0 { 1.0 } else { v / hard / if harvest { 30.0 } else { 100.0 } }
+    }
+
+    /// Jeden tick kopania bloku, na ktory patrzy postac. true, gdy blok wlasnie pekl.
+    pub fn dig(&mut self, hit: &Hit) -> bool {
+        if self.dig_rest > 0 {
+            self.dig_rest -= 1;
+            return false;
+        }
+        let speed = self.dig_speed(hit.state);
+        let slot = self.state.held;
+        if let Some(d) = self.dig.as_mut().filter(|d| d.pos == hit.pos && d.slot == slot) {
+            (d.progress, d.face) = (d.progress + speed, hit.face);
+            if d.progress < 1.0 {
+                self.swing();
+                return false;
+            }
+            self.dig = None;
+            self.dig_rest = 5;
+            self.dig_send(2, hit);
+            self.state.world.predict(hit.pos, 0, self.sequence);
+            self.swing();
+            return true;
+        }
+        self.dig_stop();
+        self.dig_send(0, hit);
+        self.swing();
+        if speed >= 1.0 {
+            self.state.world.predict(hit.pos, 0, self.sequence);
+            return true;
+        }
+        self.dig = Some(Dig { pos: hit.pos, face: hit.face, progress: 0.0, slot });
+        false
+    }
+
+    fn dig_send(&mut self, status: i64, hit: &Hit) {
+        self.sequence += 1;
+        self.send("block_dig", map! { "status" => status, "location" => place(hit.pos), "face" => hit.face, "sequence" => self.sequence });
+    }
+
+    pub fn dig_stop(&mut self) {
+        if let Some(d) = self.dig.take() {
+            self.send("block_dig", map! { "status" => 1, "location" => place(d.pos), "face" => d.face, "sequence" => 0 });
         }
     }
 
-    /// Bloki niszczone jednym uderzeniem (liscie nozycami).
-    pub fn punch(&mut self, hit: &Hit) {
-        self.sequence += 1;
-        self.send("block_dig", map! { "status" => 0, "location" => place(hit.pos), "face" => hit.face, "sequence" => self.sequence });
-        self.state.world.predict(hit.pos, 0, self.sequence);
-        self.swing();
+    pub fn eye(&self) -> Vec3 {
+        let p = self.state.me.pos;
+        Vec3::new(p.x, p.y + 1.62, p.z)
     }
 
-    pub fn use_item(&mut self) {
+    pub fn at_wall(&self) -> bool {
+        self.body.wall
+    }
+
+    pub fn use_item(&mut self, hand: i64) {
         self.sequence += 1;
         let me = &self.state.me;
-        self.send("use_item", map! { "hand" => 0, "sequence" => self.sequence, "rotation" => map! { "x" => me.yaw, "y" => me.pitch } });
+        self.send("use_item", map! { "hand" => hand, "sequence" => self.sequence, "rotation" => map! { "x" => me.yaw, "y" => me.pitch } });
     }
 
     pub fn release(&self) {
@@ -1171,11 +1316,12 @@ impl Core {
         if session.config_version != self.config_version {
             return self.kick(id, "Konto właśnie zmieniło serwer. Wejdź jeszcze raz");
         }
-        self.farm.restart = true;
-        self.farm_look_back();
+        self.mine.restart = true;
+        self.dig_stop();
+        self.walk = Walk::default();
+        self.send_walk();
         self.flush_signed();
         self.local = Some(id);
-        self.speed = Speed::default();
         let has_chunks = !self.state.world.chunks.is_empty();
         let Some(session) = self.sessions.get_mut(&id) else { return };
         for raw in self.state.replay(OUR_TELEPORT) {
@@ -1204,11 +1350,10 @@ impl Core {
             return;
         }
         self.local = None;
-        self.speed = Speed::default();
         if self.conn.is_none() {
             return;
         }
-        self.farm_moved_by_hand();
+        self.forget_mine();
         // Najpierw to, na co serwer czeka, potem puszczenie wszystkich przyciskow.
         for reply in std::mem::take(&mut self.owed) {
             self.reply(reply);
@@ -1225,7 +1370,9 @@ impl Core {
                 self.release();
             }
             if self.state.window.is_some() { self.close_window() } else { self.refresh_inventory() }
-            self.send("settings", quiet_settings(session.look.as_ref()));
+            self.view = self.wanted_view();
+            self.look = session.look.clone();
+            self.send("settings", quiet_settings(self.look.as_ref(), self.view));
             if self.state.health <= 0.0 {
                 self.plan_respawn();
             }
@@ -1325,7 +1472,6 @@ impl Core {
                 _ => {}
             },
             "use_item" => self.hands.using = true,
-            "block_place" if self.state.item(self.state.held).is_some_and(items::is_leaves) => self.speed.placed(Instant::now()),
             "block_dig" if read()?.get("status").int() == 5 => self.hands.using = false,
             "close_window" => self.state.window = None,
             // Czlowiek (albo mod w grze) odpowiedzial pierwszy.
@@ -1335,6 +1481,11 @@ impl Core {
         self.send_raw(raw);
         Ok(())
     }
+}
+
+/// Komunikat o sprawdzaniu, czy gra czlowiek. Blad logowania premium tez mowi o weryfikacji, ale nicku.
+fn refuses_bots(text: &str) -> bool {
+    has(text, &["weryfik", "verif", "captcha", "antybot", "anty-bot", "antibot", "anti-bot", "not a robot"]) && !has(text, &["username", "session", "sesj"])
 }
 
 fn place(p: Pos) -> Val {
@@ -1350,6 +1501,13 @@ impl From<Fail> for String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rozpoznaje_wyrzucenie_przez_weryfikacje() {
+        let t = |s: &str| refuses_bots(&normalize(s));
+        assert!(t("Wyrzucono: Nie udało się zweryfikować połączenia") && t("Wyrzucono: §cWeryfikacja nieudana") && t("Bot verification failed"));
+        assert!(!t("Failed to verify username!") && !t("Wyrzucono: Serwer jest pełny") && !t("Serwer przestał odpowiadać"));
+    }
 
     #[test]
     fn konto_wstaje_po_bledzie_programu() {

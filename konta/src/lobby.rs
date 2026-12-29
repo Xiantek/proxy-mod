@@ -102,7 +102,7 @@ impl Core {
     /// Probuje do skutku: konto ma trafic na swoj tryb takze wtedy, gdy ten akurat sie restartuje.
     fn choose_mode(&mut self) -> bool {
         // Przed zalogowaniem serwer i tak nie przyjmie klikniec.
-        if self.has_farm_items() || self.asked.is_some() {
+        if self.has_mine_items() || self.asked.is_some() {
             return false;
         }
         let steps: Vec<String> = self.cfg.mode.split(STEP.trim()).map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()).collect();
@@ -190,7 +190,7 @@ impl Core {
             self.select((selector + 1) % 9);
         }
         self.select(selector);
-        self.use_item();
+        self.use_item(0);
         self.swing();
         self.lobby.waits = None;
         self.lobby.next = self.lobby.clock + 30;
@@ -261,11 +261,11 @@ impl Core {
     /// Czego brakuje, zeby konto weszlo dalej.
     pub fn entry_problem(&self) -> Option<String> {
         if self.asked.is_none() {
-            let lobby = self.local.is_none() && !self.has_farm_items() && self.selector().is_some();
+            let lobby = self.local.is_none() && !self.has_mine_items() && self.selector().is_some();
             let text = if !lobby {
                 return None;
             } else if self.cfg.mode.is_empty() {
-                return self.cfg.farm.on.then(|| "Konto stoi w lobby. Wybierz tryb w Ustawieniach konta".into());
+                return self.cfg.dig.on.then(|| "Konto stoi w lobby. Wybierz tryb w Ustawieniach konta".into());
             } else if self.lobby.missed == 0 {
                 return None;
             } else if self.lobby.empty {
@@ -521,8 +521,8 @@ mod tests {
         (0..60).for_each(|_| c.lobby_tick());
         assert_eq!(log(&c)[1], "Lobby: wybieram EARTH SMP");
         c.state.window = None;
-        // Nozyce znacza, ze konto jest juz na farmie.
-        c.state.inventory.slots[36] = item("shears", "Nożyce");
+        // Kilof znaczy, ze konto jest juz na wlasciwym trybie.
+        c.state.inventory.slots[36] = item("iron_pickaxe", "Kilof");
         c.lobby_tick();
         assert!(!c.lobby.busy);
     }
@@ -651,14 +651,14 @@ mod tests {
         c.captcha_tick();
         c.lobby_tick();
         assert!(!c.captcha.on && c.lobby.busy);
-        // Napis od serwera znika po udanej weryfikacji, a rozmowa graczy przy farmieniu nic nie znaczy.
+        // Napis od serwera znika po udanej weryfikacji, a rozmowa graczy przy kopaniu nic nie znaczy.
         c.captcha_text("Wybierz slot z figurą: koło", false);
         c.captcha_tick();
         assert!(c.captcha.on);
         c.captcha_text("Weryfikacja przebiegła pomyślnie", true);
         c.captcha_tick();
         assert!(!c.captcha.on);
-        c.state.inventory.slots[36] = item("shears", "Nożyce");
+        c.state.inventory.slots[36] = item("iron_pickaxe", "Kilof");
         c.captcha_text("Ala: miał ktoś captcha?", true);
         c.captcha_tick();
         assert!(!c.captcha.on);
@@ -666,7 +666,7 @@ mod tests {
 
     #[test]
     fn captcha_z_mapami_wokol_postaci() {
-        let mut c = core(AccountCfg { password: "d".into(), farm: crate::store::FarmCfg { on: true, ..Default::default() }, ..Default::default() });
+        let mut c = core(AccountCfg { password: "d".into(), dig: crate::store::MineCfg { on: true, ..Default::default() }, ..Default::default() });
         let packet = |name: &str, p: Val| Arc::new(crate::proto::encode(Phase::Play, Dir::Client, name, &p));
         let frame = |id: i64, x: f64| {
             packet("spawn_entity", map! {
@@ -686,7 +686,7 @@ mod tests {
         c.state.observe("spawn_entity", &frame(6, 2.0)).unwrap();
         (0..60).for_each(|_| c.captcha_tick());
         assert!(c.captcha.on);
-        c.state.inventory.slots[36] = item("shears", "Nożyce");
+        c.state.inventory.slots[36] = item("iron_pickaxe", "Kilof");
         c.captcha_tick();
         assert!(!c.captcha.on);
     }

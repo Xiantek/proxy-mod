@@ -1,4 +1,4 @@
-//! Ile kazde konto nafarmilo i kiedy. Licznik kont co chwile dopisuje sie do minut,
+//! Ile kazde konto wykopalo i kiedy. Licznik kont co chwile dopisuje sie do minut,
 //! a minuty starsze niz doba lacza sie w godziny, wiec plik nie rosnie bez konca.
 use std::collections::HashMap;
 use std::ops::AddAssign;
@@ -6,37 +6,44 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::farm::Stats;
+use crate::mine::Stats;
+use crate::ore::KINDS;
 
 const DAY: u32 = 1440;
 /// Troche ponad tydzien, bo tyle najdalej pokazuje wykres.
 const KEEP: u32 = 8 * DAY;
 const TICKS_PER_HOUR: f64 = 72000.0;
-/// Pol minuty farmienia. Z krotszego czasu tempo bylo by przypadkowe.
+/// Pol minuty kopania. Z krotszego czasu tempo bylo by przypadkowe.
 const ENOUGH: u32 = 600;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Sum {
-    pub apples: u32,
-    pub leaves: u32,
-    pub sold: u32,
-    /// Czas farmienia w tickach (20 na sekunde).
+    /// Zebrane sztuki kazdego rodzaju.
+    pub items: [u32; KINDS],
+    pub blocks: u32,
+    pub stashed: u32,
+    /// Czas kopania w tickach (20 na sekunde).
     pub ticks: u32,
 }
 
 impl AddAssign for Sum {
     fn add_assign(&mut self, o: Sum) {
-        self.apples += o.apples;
-        self.leaves += o.leaves;
-        self.sold += o.sold;
+        (0..KINDS).for_each(|k| self.items[k] += o.items[k]);
+        self.blocks += o.blocks;
+        self.stashed += o.stashed;
         self.ticks += o.ticks;
     }
 }
 
 impl Sum {
-    /// Jablka na godzine farmienia.
-    pub fn rate(&self) -> Option<f64> {
-        (self.ticks >= ENOUGH).then(|| self.apples as f64 * TICKS_PER_HOUR / self.ticks as f64)
+    /// Sztuki jednego rodzaju albo wszystkich razem.
+    pub fn of(&self, kind: Option<usize>) -> u32 {
+        kind.map_or_else(|| self.items.iter().sum(), |k| self.items[k])
+    }
+
+    /// Sztuki na godzine kopania.
+    pub fn rate(&self, kind: Option<usize>) -> Option<f64> {
+        (self.ticks >= ENOUGH).then(|| self.of(kind) as f64 * TICKS_PER_HOUR / self.ticks as f64)
     }
 
     pub fn minutes(&self) -> u32 {
@@ -45,8 +52,19 @@ impl Sum {
 
     fn since(now: Stats, old: Stats) -> Sum {
         // Mniej niz bylo: konto zaczelo liczyc od nowa.
-        let old = if now.apples < old.apples || now.cycles < old.cycles || now.sold < old.sold || now.ticks < old.ticks { Stats::default() } else { old };
-        Sum { apples: (now.apples - old.apples) as u32, leaves: now.cycles - old.cycles, sold: now.sold - old.sold, ticks: (now.ticks - old.ticks) as u32 }
+        let less = now.blocks < old.blocks || now.stashed < old.stashed || now.ticks < old.ticks || (0..KINDS).any(|k| now.items[k] < old.items[k]);
+        let old = if less { Stats::default() } else { old };
+        Sum { items: std::array::from_fn(|k| now.items[k] - old.items[k]), blocks: now.blocks - old.blocks, stashed: now.stashed - old.stashed, ticks: (now.ticks - old.ticks) as u32 }
+    }
+
+    /// Wiersz w pliku: minuta, bloki, odlozone stosy, czas i sztuki kazdego rodzaju.
+    fn row(&self, at: u32) -> Vec<u32> {
+        [at, self.blocks, self.stashed, self.ticks].into_iter().chain(self.items).collect()
+    }
+
+    fn read(row: &[u32]) -> Option<(u32, Sum)> {
+        let [at, blocks, stashed, ticks, rest @ ..] = row else { return None };
+        Some((*at, Sum { items: std::array::from_fn(|k| rest.get(k).copied().unwrap_or(0)), blocks: *blocks, stashed: *stashed, ticks: *ticks }))
     }
 }
 
@@ -84,10 +102,10 @@ fn pack(list: &Minutes, now: u32) -> Minutes {
 impl History {
     /// Uszkodzony plik nie moze zatrzymac programu: wtedy liczymy od nowa.
     pub fn open(dir: &Path) -> History {
-        let file = dir.join("statystyki.json");
-        let read = || serde_json::from_slice::<HashMap<String, Vec<[u32; 5]>>>(&std::fs::read(&file).ok()?).ok();
+        let file = dir.join("kopanie.json");
+        let read = || serde_json::from_slice::<HashMap<String, Vec<Vec<u32>>>>(&std::fs::read(&file).ok()?).ok();
         let past = read().unwrap_or_default().into_iter().map(|(id, list)| {
-            let mut list: Minutes = list.iter().map(|&[at, apples, leaves, sold, ticks]| (at, Sum { apples, leaves, sold, ticks })).collect();
+            let mut list: Minutes = list.iter().filter_map(|r| Sum::read(r)).collect();
             list.sort_by_key(|(at, _)| *at);
             (id, list)
         });
@@ -118,7 +136,7 @@ impl History {
             return;
         }
         i.past.values_mut().for_each(|l| *l = pack(l, now));
-        let all: HashMap<&String, Vec<[u32; 5]>> = i.past.iter().map(|(id, l)| (id, l.iter().map(|(at, s)| [*at, s.apples, s.leaves, s.sold, s.ticks]).collect())).collect();
+        let all: HashMap<&String, Vec<Vec<u32>>> = i.past.iter().map(|(id, l)| (id, l.iter().map(|(at, s)| s.row(*at)).collect())).collect();
         let temp = self.file.with_extension("tmp");
         let done = serde_json::to_vec(&all).map_err(std::io::Error::from).and_then(|b| std::fs::write(&temp, b)).and_then(|_| std::fs::rename(&temp, &self.file));
         i.dirty = done.is_err();
@@ -169,8 +187,12 @@ impl History {
 mod tests {
     use super::*;
 
-    fn stats(apples: i64, cycles: u32, ticks: u64) -> Stats {
-        Stats { apples, cycles, ticks, sold: 0 }
+    fn items(n: u32) -> [u32; KINDS] {
+        std::array::from_fn(|k| if k == 0 { n } else { 0 })
+    }
+
+    fn stats(n: u32, blocks: u32, ticks: u64) -> Stats {
+        Stats { items: items(n), blocks, ticks, stashed: 0 }
     }
 
     #[test]
@@ -183,12 +205,12 @@ mod tests {
         h.feed("a", stats(8, 1500, 9000), now - 1);
         // Licznik ruszyl od zera, np. po bledzie konta.
         h.feed("a", stats(2, 100, 600), now);
-        assert_eq!(h.total("a", now - 10), Sum { apples: 10, leaves: 1600, sold: 0, ticks: 9600 });
-        assert_eq!(h.total("a", now).apples, 2);
-        assert_eq!(h.total("a", now - 10).rate(), Some(75.0));
+        assert_eq!(h.total("a", now - 10), Sum { items: items(10), blocks: 1600, stashed: 0, ticks: 9600 });
+        assert_eq!(h.total("a", now).of(None), 2);
+        assert_eq!(h.total("a", now - 10).rate(Some(0)), Some(75.0));
         assert_eq!(h.first(["a", "b"].into_iter(), 0), Some(now - 2));
         let parts = h.parts("a", now - 3, 2, 2);
-        assert_eq!((parts[0].apples, parts[1].apples), (5, 5));
+        assert_eq!((parts[0].of(None), parts[1].of(Some(0))), (5, 5));
         h.save(now);
         let again = History::open(&dir);
         assert_eq!(again.total("a", 0), h.total("a", 0));
@@ -197,7 +219,7 @@ mod tests {
         assert_eq!(again.total("a", 0), h.total("a", 0));
         h.remove("a");
         assert_eq!(h.total("a", 0), Sum::default());
-        std::fs::write(dir.join("statystyki.json"), "zepsute").unwrap();
+        std::fs::write(dir.join("kopanie.json"), "zepsute").unwrap();
         assert_eq!(History::open(&dir).total("a", 0), Sum::default());
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -205,11 +227,11 @@ mod tests {
     #[test]
     fn stare_minuty_lacza_sie_w_godziny() {
         let now = 30_000_000;
-        let one = Sum { apples: 1, leaves: 1, sold: 0, ticks: 1200 };
+        let one = Sum { items: items(1), blocks: 1, stashed: 0, ticks: 1200 };
         let list: Minutes = (0..10 * DAY).rev().map(|ago| (now - ago, one)).collect();
         let out = pack(&list, now);
         assert!(out.len() < 1700, "{}", out.len());
-        let kept: u32 = out.iter().map(|(_, s)| s.apples).sum();
+        let kept: u32 = out.iter().map(|(_, s)| s.of(None)).sum();
         assert_eq!(kept, KEEP + 1);
         assert_eq!(pack(&out, now).len(), out.len());
     }

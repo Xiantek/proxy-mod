@@ -6,101 +6,157 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 
 use crate::net::parse_proxy;
+use crate::ore::{KINDS, Ore, block_id};
 
 const LOST_PROXY: &str = "wpisz proxy jeszcze raz";
 
 pub const FIRST_PORT: u16 = 25601;
 
+/// Skad brac wysokosc tunelu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
-pub enum FarmMode {
+pub enum Height {
+    /// Najlepsza dla zaznaczonych rud.
     #[default]
-    Farma,
-    Sprzedaz,
+    Auto,
+    Own,
+    /// Ta, na ktorej konto zaczelo kopac.
+    Start,
 }
 
+/// W ktora strone zaczac tunel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Way {
+    /// Tam, gdzie patrzy postac.
+    #[default]
+    Look,
+    South,
+    West,
+    North,
+    East,
+}
+
+pub type Spot = (i32, i32, i32);
+
+/// Te same ustawienia i wartosci poczatkowe co w modzie AutoMiner 2.7.4.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
-pub struct FarmCfg {
+pub struct MineCfg {
     pub on: bool,
-    pub mode: FarmMode,
-    pub turbo: bool,
-    pub delay: u32,
+    pub ores: Vec<Ore>,
+    /// Dowolne inne bloki, np. ancient_debris.
+    pub blocks: Vec<String>,
+    /// Z ilu blokow konto podchodzi do rudy.
+    pub reach: u32,
+    pub height: Height,
+    pub y: i32,
+    pub way: Way,
+    pub avoid: bool,
+    pub sprint: bool,
+    pub collect: bool,
     pub eat: bool,
     pub hunger: i64,
-    /// 0 nic, 1 komenda, 2 nozyce z zelaza
-    pub repair: u8,
+    pub repair: bool,
+    /// Naprawia, gdy kilofowi zostalo tyle wytrzymalosci.
+    pub repair_left: i64,
     pub repair_command: String,
-    pub dump: bool,
-    pub dump_cycles: u32,
-    pub restock: bool,
-    pub apples_right: bool,
-    pub sell_along: bool,
-    pub sell_command: String,
-    pub sell_on_sale: bool,
-    pub sell_retry: u32,
-    pub merge: bool,
-    pub pause_every: u32,
-    pub pause_seconds: u32,
-    /// Np. /home farma: gdy konto po wejsciu albo smierci stoi gdzie indziej.
+    pub sell: bool,
+    pub stash: bool,
+    pub stash_stacks: usize,
+    pub base_command: String,
+    pub chest: Option<Spot>,
+    /// Szyb, ktorym w bazie zjezdza sie do skrzynki: x i z.
+    pub shaft: Option<(i32, i32)>,
+    pub leave_full: bool,
+    pub leave_player: bool,
+    pub player_radius: u32,
+    /// Pomija postacie, ktorych nie ma na liscie graczy.
+    pub only_listed: bool,
+    pub leave_health: bool,
+    pub hearts: f64,
+    /// Ochrona dziala tylko przy kopaniu.
+    pub only_mining: bool,
+    /// Np. /home kopalnia: gdy konto po smierci albo wejsciu stoi gdzie indziej.
     pub home_command: String,
 }
 
-impl Default for FarmCfg {
+impl Default for MineCfg {
     fn default() -> Self {
-        FarmCfg {
+        MineCfg {
             on: false,
-            mode: FarmMode::Farma,
-            turbo: true,
-            delay: 2,
+            ores: vec![Ore::Diamond],
+            blocks: Vec::new(),
+            reach: 5,
+            height: Height::Auto,
+            y: -54,
+            way: Way::Look,
+            avoid: true,
+            sprint: true,
+            collect: true,
             eat: true,
             hunger: 14,
-            repair: 1,
+            repair: true,
+            repair_left: 50,
             repair_command: "/repair".into(),
-            dump: false,
-            dump_cycles: 1000,
-            restock: false,
-            apples_right: true,
-            sell_along: false,
-            sell_command: "/ah wystaw 4500".into(),
-            sell_on_sale: true,
-            sell_retry: 15,
-            merge: true,
-            pause_every: 0,
-            pause_seconds: 0,
+            sell: true,
+            stash: true,
+            stash_stacks: 8,
+            base_command: "/p dom".into(),
+            chest: None,
+            shaft: None,
+            leave_full: true,
+            leave_player: true,
+            player_radius: 50,
+            only_listed: false,
+            leave_health: true,
+            hearts: 4.0,
+            only_mining: true,
             home_command: String::new(),
         }
     }
 }
 
-impl FarmCfg {
-    /// Ile lisci na sekunde powinno wychodzic przy tych ustawieniach: tyle samo krokow ma mod w grze.
-    pub fn leaves_per_second(&self) -> f64 {
-        20.0 / (self.delay * if self.turbo { 2 } else { 4 }) as f64
+impl MineCfg {
+    pub fn fix(&mut self) {
+        let mut seen = Vec::new();
+        self.ores.retain(|o| !seen.contains(o) && { seen.push(*o); true });
+        self.blocks = self.blocks.iter().filter_map(|b| block_id(b)).collect();
+        self.blocks.sort();
+        self.blocks.dedup();
+        self.reach = self.reach.clamp(1, 8);
+        self.y = self.y.clamp(-59, 250);
+        self.hunger = self.hunger.clamp(2, 19);
+        self.repair_left = self.repair_left.clamp(5, 300);
+        self.stash_stacks = self.stash_stacks.clamp(1, 27);
+        self.player_radius = self.player_radius.clamp(10, 128);
+        self.hearts = if self.hearts.is_finite() { ((self.hearts * 2.0).round() / 2.0).clamp(1.0, 10.0) } else { 4.0 };
+        for (c, empty) in [(&mut self.repair_command, "/repair"), (&mut self.base_command, "/p dom"), (&mut self.home_command, "")] {
+            let t: String = c.trim().trim_start_matches('/').trim().chars().take(100).collect();
+            *c = if t.is_empty() { empty.into() } else { format!("/{t}") };
+        }
     }
 
-    pub fn fix(&mut self) {
-        self.delay = self.delay.clamp(1, 40);
-        self.hunger = self.hunger.clamp(1, 19);
-        self.repair = self.repair.min(2);
-        self.dump_cycles = self.dump_cycles.clamp(10, 100_000);
-        self.sell_retry = self.sell_retry.clamp(5, 600);
-        self.pause_every = self.pause_every.min(100_000);
-        self.pause_seconds = self.pause_seconds.min(3600);
-        for c in [&mut self.repair_command, &mut self.sell_command, &mut self.home_command] {
-            *c = c.trim().chars().take(100).collect();
-        }
+    /// Rodzaj w statystykach, jesli ten blok jest zaznaczony.
+    pub fn wants_block(&self, name: &str) -> Option<usize> {
+        let ore = Ore::of_block(name).filter(|o| self.ores.contains(o));
+        ore.map(|o| o as usize).or_else(|| self.blocks.iter().any(|b| b == name).then_some(KINDS - 1))
+    }
+
+    pub fn wants_item(&self, name: &str) -> Option<usize> {
+        let ore = Ore::of_item(name).filter(|o| self.ores.contains(o));
+        ore.map(|o| o as usize).or_else(|| self.blocks.iter().any(|b| b == name).then_some(KINDS - 1))
     }
 }
 
-/// Gdzie stoi postac przy farmieniu i dokad patrzy.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Aim {
-    pub x: f64,
-    pub y: f64,
-    pub z: f64,
-    pub yaw: f64,
-    pub pitch: f64,
+/// Gdzie konto ostatnio kopalo. Ma przezyc lobby, rozlaczenie i zamkniecie programu.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Mine {
+    pub world: String,
+    pub at: Spot,
+    /// Wysokosc, na ktorej zaczelo.
+    pub start_y: i32,
+    pub way: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -119,8 +175,8 @@ pub struct AccountCfg {
     pub reconnect: bool,
     /// Klucz do odnawiania logowania Microsoft.
     pub token: String,
-    pub farm: FarmCfg,
-    pub aim: Option<Aim>,
+    pub dig: MineCfg,
+    pub mine: Option<Mine>,
 }
 
 impl Default for AccountCfg {
@@ -137,8 +193,8 @@ impl Default for AccountCfg {
             respawn: true,
             reconnect: true,
             token: String::new(),
-            farm: FarmCfg::default(),
-            aim: None,
+            dig: MineCfg::default(),
+            mine: None,
         }
     }
 }
@@ -187,7 +243,7 @@ fn read(file: &Path) -> Result<Data, String> {
     let text = std::fs::read_to_string(file).map_err(|e| e.to_string())?;
     let mut data: Data = serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|e| e.to_string())?;
     data.accounts.retain(|a| !a.id.is_empty());
-    data.accounts.iter_mut().for_each(|a| a.farm.fix());
+    data.accounts.iter_mut().for_each(|a| a.dig.fix());
     data.ram = data.ram.max(2048);
     Ok(data)
 }
@@ -315,7 +371,7 @@ impl Store {
         if c.password.contains(char::is_whitespace) {
             return Err("Hasło nie może mieć spacji".into());
         }
-        c.farm.fix();
+        c.dig.fix();
         let same = |a: &AccountCfg| a.id != c.id && a.nick.eq_ignore_ascii_case(&c.nick) && a.server == c.server;
         if self.data.lock().unwrap().accounts.iter().any(same) {
             return Err("To konto jest już na liście".into());
@@ -327,7 +383,7 @@ impl Store {
                 d.accounts.push(c.clone());
             } else {
                 let old = d.accounts.iter_mut().find(|a| a.id == c.id).ok_or("Nie ma już takiego konta")?;
-                (c.port, c.aim) = (old.port, old.aim);
+                (c.port, c.mine) = (old.port, old.mine.take());
                 *old = c.clone();
             }
             Ok(c)

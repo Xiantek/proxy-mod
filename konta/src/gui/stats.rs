@@ -2,7 +2,8 @@
 use eframe::egui::*;
 use konta::engine::{Status, View};
 use konta::history::{Sum, minute};
-use konta::store::{AccountCfg, FarmMode};
+use konta::ore::{KINDS, kind_name};
+use konta::store::AccountCfg;
 
 use super::pixels::*;
 use super::theme::*;
@@ -30,13 +31,15 @@ pub enum Measure {
 pub struct Shown {
     pub range: u32,
     pub measure: Measure,
+    /// Jeden rodzaj rudy albo wszystkie razem.
+    pub kind: Option<usize>,
     lines: [Option<String>; 8],
     hidden: Vec<String>,
 }
 
 impl Default for Shown {
     fn default() -> Self {
-        Shown { range: 1440, measure: Measure::Rate, lines: Default::default(), hidden: Vec::new() }
+        Shown { range: 1440, measure: Measure::Rate, kind: None, lines: Default::default(), hidden: Vec::new() }
     }
 }
 
@@ -137,8 +140,8 @@ fn accounts_word(n: usize) -> String {
     }
 }
 
-fn rate(s: &Sum) -> String {
-    s.rate().map_or("–".into(), whole)
+fn rate(s: &Sum, kind: Option<usize>) -> String {
+    s.rate(kind).map_or("–".into(), whole)
 }
 
 fn time(minutes: u32) -> String {
@@ -176,7 +179,7 @@ fn chart(ui: &mut Ui, height: f32, span: &Span, lines: &[Line], measure: Measure
     let font = FontId::proportional(12.5);
     let all = || lines.iter().flat_map(|l| l.values.iter().flatten().copied());
     if all().next().is_none() {
-        let text = if lines.is_empty() { "Zaznacz konta na liście niżej" } else { "Wykres zacznie się rysować, gdy konta będą farmić" };
+        let text = if lines.is_empty() { "Zaznacz konta na liście niżej" } else { "Wykres zacznie się rysować, gdy konta będą kopać" };
         let art = Rect::from_center_size(rect.center() - vec2(0.0, 22.0), Vec2::splat(40.0));
         pixels(ui, art, &CHART);
         p.text(rect.center() + vec2(0.0, 22.0), Align2::CENTER_CENTER, text, FontId::proportional(14.5), DIM);
@@ -280,7 +283,7 @@ fn tooltip(ui: &Ui, at: Pos2, area: Rect, title: &str, rows: &[(&Line, f64)]) {
     let strong = FontId::new(13.5, FontFamily::Name("gruby".into()));
     let head = p.layout_no_wrap(title.to_owned(), FontId::proportional(12.5), DIM);
     let rows: Vec<_> = rows.iter().map(|(l, v)| (l.color, p.layout_no_wrap(whole(*v), strong.clone(), TEXT), p.layout_no_wrap(l.name.clone(), font.clone(), DIM))).collect();
-    let empty = rows.is_empty().then(|| p.layout_no_wrap("Żadne konto nie farmiło".into(), font.clone(), DIM));
+    let empty = rows.is_empty().then(|| p.layout_no_wrap("Żadne konto nie kopało".into(), font.clone(), DIM));
     let number = rows.iter().map(|r| r.1.size().x).fold(0.0, f32::max);
     let name = rows.iter().map(|r| r.2.size().x).fold(0.0, f32::max);
     let width = (22.0 + number + 8.0 + name).max(head.size().x).max(empty.as_ref().map_or(0.0, |g| g.size().x)) + 24.0;
@@ -302,18 +305,27 @@ fn tooltip(ui: &Ui, at: Pos2, area: Rect, title: &str, rows: &[(&Line, f64)]) {
     }
 }
 
-fn tile(ui: &mut Ui, art: Option<&[&'static str; 8]>, name: &str, value: &str, size: f32, below: &str) {
+/// Obrazek na kafelku.
+enum Pic {
+    Pickaxe,
+    Ore(usize),
+    Art(&'static [&'static str; 8]),
+}
+
+fn tile(ui: &mut Ui, art: Pic, name: &str, value: &str, size: f32, below: &str) {
     card().inner_margin(Margin::symmetric(16, 13)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.set_height(82.0);
         ui.spacing_mut().item_spacing = vec2(8.0, 3.0);
         ui.horizontal(|ui| {
             ui.spacing_mut().interact_size.y = 18.0;
-            match art {
-                Some(a) => pixel_icon(ui, 16.0, a),
-                None => {
-                    let (rect, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
-                    apple(ui, rect);
+            if let Pic::Art(a) = art {
+                pixel_icon(ui, 16.0, a);
+            } else {
+                let (rect, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
+                match art {
+                    Pic::Ore(k) => ore_block(ui, rect, k),
+                    _ => pickaxe(ui, rect),
                 }
             }
             ui.add(Label::new(RichText::new(name).size(13.0).color(DIM)).truncate());
@@ -327,27 +339,63 @@ fn tile(ui: &mut Ui, art: Option<&[&'static str; 8]>, name: &str, value: &str, s
     });
 }
 
+/// Maly przycisk z obrazkiem rudy. true po kliknieciu.
+fn chip(ui: &mut Ui, kind: Option<usize>, name: &str, on: bool) -> bool {
+    let text = ui.painter().layout_no_wrap(name.to_owned(), FontId::proportional(13.5), if on { TEXT } else { DIM });
+    let (rect, r) = ui.allocate_exact_size(vec2(text.size().x + if kind.is_some() { 42.0 } else { 22.0 }, 30.0), Sense::click());
+    r.widget_info(|| WidgetInfo::selected(Role::Button, true, on, name));
+    let fill = if on { Color32::from_rgb(0x2d, 0x32, 0x3d) } else if r.hovered() { HOVER } else { CARD };
+    let line = if on || r.has_focus() { GREEN } else { LINE };
+    ui.painter().rect(rect, 9, fill, Stroke::new(1.0, line), StrokeKind::Inside);
+    let mut left = rect.left() + 11.0;
+    if let Some(k) = kind {
+        ore_block(ui, Rect::from_center_size(pos2(left + 7.0, rect.center().y), Vec2::splat(15.0)), k);
+        left += 21.0;
+    }
+    ui.painter().galley(pos2(left, rect.center().y - text.size().y / 2.0), text, TEXT);
+    r.on_hover_cursor(CursorIcon::PointingHand).clicked()
+}
+
 impl App {
     fn controls(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             choice(ui, &mut self.shown.range, &[(60, "Godzina"), (360, "6 godzin"), (1440, "Doba"), (7 * 1440, "Tydzień")]);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                choice(ui, &mut self.shown.measure, &[(Measure::Sum, "Suma jabłek"), (Measure::Rate, "Jabłka na godzinę")]);
+                choice(ui, &mut self.shown.measure, &[(Measure::Sum, "Suma"), (Measure::Rate, "Na godzinę")]);
             });
+        });
+        // Tylko rudy, ktore ktos kopie albo juz wykopal.
+        let mut seen = [0u32; KINDS];
+        for a in self.m.store.data().accounts {
+            a.dig.ores.iter().for_each(|o| seen[*o as usize] += 1);
+            seen[KINDS - 1] += a.dig.blocks.len() as u32;
+            let sum = self.m.history.total(&a.id, minute().saturating_sub(7 * 1440));
+            (0..KINDS).for_each(|k| seen[k] += sum.items[k]);
+        }
+        if self.shown.kind.is_some_and(|k| seen[k] == 0) {
+            self.shown.kind = None;
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+            for kind in std::iter::once(None).chain((0..KINDS).filter(|k| seen[*k] > 0).map(Some)) {
+                if chip(ui, kind, kind.map_or("Wszystkie rudy", kind_name), self.shown.kind == kind) {
+                    self.shown.kind = kind;
+                }
+            }
         });
     }
 
     fn line(&self, id: &str, name: &str, color: Color32, span: &Span) -> Line {
         let parts = self.m.history.parts(id, span.from, span.width, span.count);
         let values = match self.shown.measure {
-            Measure::Rate => parts.iter().map(Sum::rate).collect(),
+            Measure::Rate => parts.iter().map(|s| s.rate(self.shown.kind)).collect(),
             Measure::Sum => {
                 let mut sum = 0;
                 let mut began = false;
                 parts
                     .iter()
                     .map(|s| {
-                        sum += s.apples;
+                        sum += s.of(self.shown.kind);
                         began |= s.ticks > 0;
                         began.then_some(sum as f64)
                     })
@@ -357,10 +405,10 @@ impl App {
         Line { name: name.to_owned(), color, values }
     }
 
-    /// Tempo z ostatniej godziny, jesli konto farmilo w ostatnich minutach.
-    pub fn pace(&self, id: &str) -> Option<f64> {
+    /// Tempo z ostatniej godziny, jesli konto kopalo w ostatnich minutach.
+    pub fn pace(&self, id: &str, kind: Option<usize>) -> Option<f64> {
         let now = minute();
-        (self.m.history.total(id, now - 3).ticks > 0).then(|| self.m.history.total(id, now - 59).rate())?
+        (self.m.history.total(id, now - 3).ticks > 0).then(|| self.m.history.total(id, now - 59).rate(kind))?
     }
 
     pub fn overview(&mut self, ui: &mut Ui) {
@@ -396,9 +444,9 @@ impl App {
             let sums: Vec<Sum> = accounts.iter().map(|a| self.m.history.total(&a.id, from)).collect();
             let mut all = Sum::default();
             sums.iter().for_each(|s| all += *s);
-            let paces: Vec<f64> = accounts.iter().filter_map(|a| self.pace(&a.id)).collect();
+            let paces: Vec<f64> = accounts.iter().filter_map(|a| self.pace(&a.id, self.shown.kind)).collect();
             let below = match paces.len() {
-                0 => "teraz nic nie farmi".to_owned(),
+                0 => "teraz nikt nie kopie".to_owned(),
                 n => format!("teraz, {}", accounts_word(n)),
             };
             let pace = if paces.is_empty() { "–".to_owned() } else { whole(paces.iter().sum()) };
@@ -409,17 +457,20 @@ impl App {
             let others = if wide { 4.0 } else { 2.0 };
             let first = (width * if wide { 0.29 } else { 0.38 }).max(190.0);
             let rest = (width - first - others * gap) / others;
-            let (sold, spent) = (whole(all.sold as f64), time(all.minutes()));
-            let (under_apples, under_leaves) = if wide { (String::new(), String::new()) } else { (format!("wystawione staki: {sold}"), format!("czas farmy: {spent}")) };
+            let (stashed, spent) = (whole(all.stashed as f64), time(all.minutes()));
+            let (under_items, under_blocks) = if wide { (String::new(), String::new()) } else { (format!("odłożone stosy: {stashed}"), format!("czas kopania: {spent}")) };
+            let kind = self.shown.kind;
+            let what = kind.map_or("Rudy", kind_name);
+            let pic = || kind.map_or(Pic::Pickaxe, Pic::Ore);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
                 let mut put = |w: f32, f: &mut dyn FnMut(&mut Ui)| drop(ui.allocate_ui_with_layout(vec2(w, 110.0), Layout::top_down(Align::Min), |ui| f(ui)));
-                put(first, &mut |ui| tile(ui, None, "Jabłka na godzinę", &pace, 32.0, &below));
-                put(rest, &mut |ui| tile(ui, None, "Jabłka", &whole(all.apples as f64), 24.0, &under_apples));
-                put(rest, &mut |ui| tile(ui, Some(&LEAVES), "Liście", &whole(all.leaves as f64), 24.0, &under_leaves));
+                put(first, &mut |ui| tile(ui, pic(), &format!("{what} na godzinę"), &pace, 32.0, &below));
+                put(rest, &mut |ui| tile(ui, pic(), &format!("{what}, sztuki"), &whole(all.of(kind) as f64), 24.0, &under_items));
+                put(rest, &mut |ui| tile(ui, Pic::Ore(7), "Bloki rud", &whole(all.blocks as f64), 24.0, &under_blocks));
                 if wide {
-                    put(rest, &mut |ui| tile(ui, Some(&EMERALD), "Wystawione", &sold, 24.0, ""));
-                    put(rest, &mut |ui| tile(ui, Some(&CLOCK), "Czas farmy", &spent, 24.0, ""));
+                    put(rest, &mut |ui| tile(ui, Pic::Art(&CHEST), "Odłożone", &stashed, 24.0, "stosy w bazie"));
+                    put(rest, &mut |ui| tile(ui, Pic::Art(&CLOCK), "Czas kopania", &spent, 24.0, ""));
                 }
             });
 
@@ -459,7 +510,7 @@ impl App {
                 self.picked = if all { Vec::new() } else { accounts.iter().map(|a| a.id.clone()).collect() };
             }
             let some = !self.picked.is_empty();
-            if ui.add_enabled_ui(some, |ui| button(ui, "Ustawienia jabłek dla zaznaczonych", Look::Soft)).inner.clicked() {
+            if ui.add_enabled_ui(some, |ui| button(ui, "Ustawienia kopania dla zaznaczonych", Look::Soft)).inner.clicked() {
                 // W kolejnosci z listy, a nie klikania.
                 open = Some(Page::Many(accounts.iter().map(|a| &a.id).filter(|id| self.picked.contains(id)).cloned().collect()));
             }
@@ -471,9 +522,9 @@ impl App {
             let wide = ui.available_width() > 760.0;
             // Prawe krawedzie kolumn, liczone od prawej strony wiersza.
             let columns: Vec<(&str, f32)> = if wide {
-                vec![("Na godzinę", 505.0), ("Jabłka", 420.0), ("Liście", 330.0), ("Staki", 262.0), ("Czas", 184.0)]
+                vec![("Na godzinę", 505.0), ("Sztuki", 420.0), ("Bloki", 330.0), ("Stosy", 262.0), ("Czas", 184.0)]
             } else {
-                vec![("Na godzinę", 325.0), ("Jabłka", 245.0)]
+                vec![("Na godzinę", 325.0), ("Sztuki", 245.0)]
             };
             let small = FontId::proportional(12.5);
             let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
@@ -481,7 +532,7 @@ impl App {
             for (name, right) in &columns {
                 ui.painter().text(pos2(head.right() - right, head.center().y), Align2::RIGHT_CENTER, *name, small.clone(), DIM);
             }
-            ui.painter().text(pos2(head.right() - 134.0, head.center().y), Align2::CENTER_CENTER, "Farma", small, DIM);
+            ui.painter().text(pos2(head.right() - 134.0, head.center().y), Align2::CENTER_CENTER, "Kopanie", small, DIM);
             for ((a, v), s) in accounts.iter().zip(views).zip(sums) {
                 let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
                 r.widget_info(|| WidgetInfo::labeled(Role::Button, true, &a.nick));
@@ -524,29 +575,27 @@ impl App {
                 let width = rect.right() - columns[0].1 - 66.0 - left;
                 let fit = |text: RichText| WidgetText::from(text).into_galley(ui, Some(TextWrapMode::Truncate), width.max(60.0), TextStyle::Body);
                 let (word, tone) = state_word(v);
-                let tone = if v.status == Status::Online && !v.open && v.farm_trouble { AMBER } else { tone };
+                let tone = if v.status == Status::Online && !v.open && v.trouble { AMBER } else { tone };
                 ui.painter().galley(pos2(left, rect.top() + 8.0), fit(bold(&a.nick)), TEXT);
                 ui.painter().galley(pos2(left, rect.top() + 29.0), fit(RichText::new(note(v).unwrap_or(word)).small().color(tone)), tone);
-                let farms = a.farm.mode == FarmMode::Farma || s.ticks > 0;
                 for (name, right) in &columns {
                     let text = match *name {
-                        "Na godzinę" if farms => rate(s),
-                        "Jabłka" => whole(s.apples as f64),
-                        "Liście" => whole(s.leaves as f64),
-                        "Staki" => whole(s.sold as f64),
-                        "Czas" => time(s.minutes()),
-                        _ => "–".into(),
+                        "Na godzinę" => rate(s, self.shown.kind),
+                        "Sztuki" => whole(s.of(self.shown.kind) as f64),
+                        "Bloki" => whole(s.blocks as f64),
+                        "Stosy" => whole(s.stashed as f64),
+                        _ => time(s.minutes()),
                     };
                     let main = *name == "Na godzinę";
                     let font = if main { FontId::new(16.0, FontFamily::Name("gruby".into())) } else { FontId::proportional(14.5) };
                     ui.painter().text(pos2(rect.right() - right, middle), Align2::RIGHT_CENTER, text, font, TEXT);
                 }
                 let at = Rect::from_center_size(pos2(rect.right() - 134.0, middle), vec2(38.0, 22.0));
-                let mut on = a.farm.on;
+                let mut on = a.dig.on;
                 // Osobne ui, zeby przyciski nie przesuwaly nastepnych wierszy.
                 let mut inside = |name: &str, at: Rect| ui.new_child(UiBuilder::new().id_salt((name, &a.id)).max_rect(at).layout(Layout::centered_and_justified(Direction::LeftToRight)));
-                if knob(&mut inside("farma", at), at, &mut on, &format!("Farma na koncie {}", a.nick)).changed() {
-                    self.m.farm(&a.id, on);
+                if knob(&mut inside("kopanie", at), at, &mut on, &format!("Kopanie na koncie {}", a.nick)).changed() {
+                    self.m.mine(&a.id, on);
                 }
                 let at = Rect::from_min_max(pos2(rect.right() - 102.0, middle - 17.0), pos2(rect.right() - 8.0, middle + 17.0));
                 let ui = &mut inside("przycisk", at);
@@ -570,12 +619,14 @@ impl App {
         let now = minute();
         let from = now.saturating_sub(self.shown.range - 1);
         let s = self.m.history.total(id, from);
+        let kind = self.shown.kind;
+        let pic = || kind.map_or(Pic::Pickaxe, Pic::Ore);
         ui.columns(5, |c| {
-            tile(&mut c[0], None, "Na godzinę", &rate(&s), 24.0, "");
-            tile(&mut c[1], None, "Jabłka", &whole(s.apples as f64), 24.0, "");
-            tile(&mut c[2], Some(&LEAVES), "Liście", &whole(s.leaves as f64), 24.0, "");
-            tile(&mut c[3], Some(&EMERALD), "Staki", &whole(s.sold as f64), 24.0, "");
-            tile(&mut c[4], Some(&CLOCK), "Czas", &time(s.minutes()), 24.0, "");
+            tile(&mut c[0], pic(), "Na godzinę", &rate(&s, kind), 24.0, "");
+            tile(&mut c[1], pic(), "Sztuki", &whole(s.of(kind) as f64), 24.0, "");
+            tile(&mut c[2], Pic::Ore(7), "Bloki rud", &whole(s.blocks as f64), 24.0, "");
+            tile(&mut c[3], Pic::Art(&CHEST), "Odłożone", &whole(s.stashed as f64), 24.0, "");
+            tile(&mut c[4], Pic::Art(&CLOCK), "Czas", &time(s.minutes()), 24.0, "");
         });
         let span = Span::new(self.m.history.first(std::iter::once(id), from), self.shown.range, now);
         self.shown.sync(&self.m.store.data().accounts);

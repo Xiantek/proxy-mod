@@ -23,25 +23,26 @@ pub const MEAT: Art = [
     "ww......",
     ".w......",
 ];
-pub const LEAVES: Art = [
-    "gGglgGgg",
-    "lggGgglg",
-    "gGlggGgG",
-    "gglgGglg",
-    "Gggglggg",
-    "glGggGgl",
-    "ggglGggG",
-    "Gglgggl.",
+pub const CHEST: Art = [
+    "........",
+    "BBBBBBBB",
+    "BbbbbbbB",
+    "BBBwwBBB",
+    "bbbwwbbb",
+    "bBBBBBBb",
+    "bBBBBBBb",
+    "bbbbbbbb",
 ];
-pub const EMERALD: Art = [
-    "...gg...",
-    "..gGgg..",
-    ".gGgggl.",
-    ".gGgggl.",
-    ".gGgggl.",
-    ".ggggll.",
-    "..ggll..",
-    "...gl...",
+/// Blok rudy: `o` i `O` to kolor rudy.
+const ORE: Art = [
+    "ssSsssSs",
+    "sOosssss",
+    "soosSOos",
+    "sssssoos",
+    "SsOossss",
+    "ssooosOo",
+    "sSsoosoo",
+    "ssssSsss",
 ];
 pub const CLOCK: Art = [
     "..yyyy..",
@@ -88,6 +89,8 @@ fn color(c: u8) -> Color32 {
         b'k' => (38, 44, 58),
         b'b' => (122, 84, 54),
         b'B' => (150, 108, 72),
+        b's' => (92, 96, 106),
+        b'S' => (112, 117, 128),
         _ => return Color32::TRANSPARENT,
     };
     Color32::from_rgb(r, g, b)
@@ -105,6 +108,22 @@ fn draw(ui: &Ui, rect: Rect, art: &Art, paint: impl Fn(usize, u8) -> Color32) {
 
 pub fn pixels(ui: &Ui, rect: Rect, art: &Art) {
     draw(ui, rect, art, |_, c| color(c));
+}
+
+/// Kolory rud, na koncu wlasne bloki.
+pub fn ore_color(kind: usize) -> Color32 {
+    const COLORS: [u32; 13] = [0x5ce1ff, 0xc084fc, 0x34d399, 0xfacc15, 0xe2e8f0, 0xf87171, 0x60a5fa, 0x94a3b8, 0xfb923c, 0xf8fafc, 0xa78bfa, 0x818cf8, 0xf472b6];
+    let c = COLORS[kind.min(12)];
+    Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)
+}
+
+pub fn ore_block(ui: &Ui, rect: Rect, kind: usize) {
+    let main = ore_color(kind);
+    draw(ui, rect, &ORE, |_, c| match c {
+        b'o' => main,
+        b'O' => main.lerp_to_gamma(Color32::WHITE, 0.45),
+        _ => color(c),
+    });
 }
 
 pub fn pixel_icon(ui: &mut Ui, size: f32, art: &Art) {

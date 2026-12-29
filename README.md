@@ -50,8 +50,8 @@ Zmiana działa od następnego połączenia z serwerem.
 
 Program na Windows, w którym gra naraz dowolnie dużo kont 1.21.11 bez okna gry. Każde konto może mieć własne proxy
 albo żadnego, może być non-premium (sam nick) albo premium (logowanie Microsoft). Konto można w każdej chwili otworzyć
-jako zwykłego Minecrafta, a po zamknięciu okna gra dalej w tle. Ma wbudowaną farmę jabłek według zasad moda Apple Bot
-4.2 (autor: bkubiakdev, licencja MIT).
+jako zwykłego Minecrafta, a po zamknięciu okna gra dalej w tle. Ma wbudowane kopanie rud według zasad moda AutoMiner
+2.7.4.
 
 ### Uruchomienie
 
@@ -61,24 +61,35 @@ jako zwykłego Minecrafta, a po zamknięciu okna gra dalej w tle. Ma wbudowaną 
 3. **Uruchom**. Żeby grać samemu, raz zapamiętaj swoją grę w **Ustawieniach programu**, a potem przy koncie klikaj
    **Otwórz w Minecrafcie**.
 
-Farma jabłek: otwórz konto, weź nożyce do slotu 1, jedzenie do slotu 2, liście do pozostałych, wyceluj w miejsce na
-liście i zamknij okno gry. Potem włącz **Farmę jabłek**. Skrzynki stoją po lewej i po prawej na wysokości celownika.
+Kopanie: daj kontu kilof (najlepiej z Wydajnością) i jedzenie do paska, ustaw postać w miejscu, gdzie ma zacząć, i włącz
+**Kopanie** w podglądzie konta. W zakładce **Kopanie** ustawiasz:
 
-Gdy skończą się nożyce albo liście, farma czeka i rusza sama, gdy znów je dostanie. Może brać je ze skrzynki. Miejsce na
-liście jest zapamiętane, więc konto wraca do niego także po rozłączeniu i ponownym włączeniu programu.
+- **Co kopać**: kafelki 12 rud i własne bloki. Konto wykopuje całe żyły i zbiera to, co wypadnie.
+- **Na jakiej kratce (wysokość Y)**: najlepsza dla zaznaczonych rud, dowolna kliknięta na pasku albo ta, na której stoi
+  postać. Na wybraną wysokość konto schodzi lub wchodzi po schodkach.
+- **Jedzenie i naprawa**: konto samo je i naprawia kilof komendą `/repair`.
+- **Pełny ekwipunek**: śmieci idą do `/sell` i `/kosz`, a zaznaczone rudy do skrzynki w bazie. Konto zapisuje miejsce
+  w ostatnim domu z menu `/sethome`, teleportuje się komendą do bazy i wraca przez `/home`.
+- **Ochrona**: konto wychodzi z serwera, gdy zbliży się obcy gracz albo ma mało życia. Inne konta z programu się nie liczą.
 
-Te same ustawienia dla wielu kont: w **Przeglądzie** zaznacz konta w tabeli i kliknij **Ustawienia jabłek dla
-zaznaczonych**. Mod Apple Bot w oknie gry dostaje z aplikacji swoją szybkość przy każdym **Otwórz w Minecrafcie**.
+Konto omija lawę, wodę i przepaście, a przy granicy sektora i na cudzym terenie zawraca. Gdy po śmierci stoi daleko od
+kopalni, czeka na Ciebie albo używa komendy powrotu.
 
-**Przegląd** pokazuje wszystkie konta naraz: jabłka na godzinę, sumę jabłek, liście, wystawione staki i czas farmienia
-z ostatniej godziny, 6 godzin, doby albo tygodnia. Na wykresie każde konto ma swoją linię (naraz do 8 kont, wybierasz je
-kolorowymi kółkami w tabeli). To samo dla jednego konta jest w jego zakładce **Statystyki**. Statystyki zostają po
-zamknięciu programu, w `%APPDATA%\Konta Minecraft\statystyki.json`.
+Te same ustawienia dla wielu kont: w **Przeglądzie** zaznacz konta w tabeli i kliknij **Ustawienia kopania dla
+zaznaczonych**.
+
+**Przegląd** pokazuje wszystkie konta naraz: rudy na godzinę, zebrane sztuki, wykopane bloki rud, stosy odłożone w bazie
+i czas kopania z ostatniej godziny, 6 godzin, doby albo tygodnia, razem albo dla jednej rudy. Na wykresie każde konto ma
+swoją linię (naraz do 8 kont, wybierasz je kolorowymi kółkami w tabeli). To samo dla jednego konta jest w jego zakładce
+**Statystyki**. Statystyki zostają po zamknięciu programu, w `%APPDATA%\Konta Minecraft\kopanie.json`.
 
 ### Co warto wiedzieć
 
-- Gdy serwer pokaże captchę, konto dostaje pomarańczową kropkę i napis **Wymagana captcha**, a farma czeka. Program jej nie
+- Gdy serwer pokaże captchę, konto dostaje pomarańczową kropkę i napis **Wymagana captcha**, a kopanie czeka. Program jej nie
   rozwiązuje: kliknij **Otwórz w Minecrafcie** i przejdź ją, a po zamknięciu gry konto wróci do pracy.
+- Gdy serwer wyrzuci konto z powodu weryfikacji, konto nie próbuje w kółko. Przejdź ją sam w zwykłym Minecrafcie i dopiero
+  wtedy kliknij **Uruchom**.
+- **Kopiuj logi** w podglądzie konta kopiuje dziennik bez hasła i adresu proxy.
 - Program sam szuka nowej wersji: przy włączeniu i co godzinę. Pobraną uruchamia od razu, jeśli żadne konto nie działa,
   a w innym razie pokazuje przycisk **Uruchom nową wersję**. Można to wyłączyć w **Ustawieniach programu**.
 - Przy pierwszym uruchomieniu na pulpicie pojawia się skrót. Gdy przeniesiesz `Konta.exe`, uruchom go raz z nowego
@@ -86,8 +97,6 @@ zamknięciu programu, w `%APPDATA%\Konta Minecraft\statystyki.json`.
 - Gdy proxy nie działa, konto się nie łączy. Nigdy nie wchodzi wtedy ze zwykłym IP.
 - **Hasło na serwerze** (tylko non-premium): konto samo wpisuje je w okienku „Logowanie” albo komendą `/login`.
 - **Tryb do wybrania w lobby**: konto próbuje do skutku, także po wyrzuceniu do lobby. Gdy było już w lobby, pod polem jest lista trybów z menu serwera i wystarczy kliknąć właściwy. Jeśli serwer po wyborze trybu otwiera drugie menu, wybierz pozycję ze strzałką, np. `EARTH SMP → Kanał 1`.
-- **Komenda powrotu na farmę** (np. `/home farma`): konto używa jej, gdy po wejściu albo śmierci stoi gdzie indziej.
-- W podglądzie konta widać liście na sekundę potwierdzone przez serwer i to, czy zgadzają się z ustawieniami.
 - Przy kilku kontach premium „Kopiuj kod i wybierz konto” otwiera prywatne okno przeglądarki. Zamknij je przed
   dodaniem następnego konta.
 - Konto premium loguje się i zgłasza wejście na serwer przez swoje proxy, więc działa też na serwerach

@@ -14,7 +14,8 @@ use eframe::egui::*;
 use konta::auth;
 use konta::engine::{Cmd, Kind, Status, View};
 use konta::manager::Manager;
-use konta::store::{AccountCfg, FarmMode, Store};
+use konta::ore::kind_name;
+use konta::store::{AccountCfg, Store};
 use konta::{net, shortcut, update};
 
 use pixels::*;
@@ -26,7 +27,7 @@ use theme::*;
 enum Page {
     Stats,
     Account(String),
-    /// Ustawienia farmy dla kilku kont naraz.
+    /// Ustawienia kopania dla kilku kont naraz.
     Many(Vec<String>),
     New,
     Game,
@@ -36,7 +37,7 @@ enum Page {
 enum Tab {
     Live,
     Stats,
-    Farm,
+    Mine,
     Account,
 }
 
@@ -101,6 +102,8 @@ pub struct App {
     login_id: u64,
     login_stop: Arc<AtomicBool>,
     say: String,
+    /// Wpisywana nazwa wlasnego bloku.
+    block: String,
     toast: Option<(String, bool, Instant)>,
     ask: Option<Ask>,
     leaving: bool,
@@ -166,6 +169,7 @@ pub fn start(cc: &eframe::CreationContext, store: Arc<Store>, door: std::net::Tc
         login_id: 0,
         login_stop: Arc::default(),
         say: String::new(),
+        block: String::new(),
         toast: notice.map(|n| (n, true, Instant::now() + Duration::from_secs(12))),
         ask: None,
         leaving: false,
@@ -203,7 +207,7 @@ impl App {
         self.stop_login();
         self.base = match &page {
             Page::Account(id) => self.m.store.account(id).unwrap_or_default(),
-            Page::Many(ids) => AccountCfg { farm: ids.iter().find_map(|id| self.m.store.account(id)).unwrap_or_default().farm, ..Default::default() },
+            Page::Many(ids) => AccountCfg { dig: ids.iter().find_map(|id| self.m.store.account(id)).unwrap_or_default().dig, ..Default::default() },
             _ => AccountCfg::default(),
         };
         self.draft = self.base.clone();
@@ -279,7 +283,7 @@ impl App {
         if let Some(p) = self.m.store.problem() {
             self.toast(p, false);
         }
-        // Zmiany zrobione poza formularzem: farma sama sie zatrzymuje, a klucz premium odnawia sie przy kazdym wejsciu.
+        // Zmiany zrobione poza formularzem: kopanie wlacza sie w podgladzie, a klucz premium odnawia sie przy kazdym wejsciu.
         if let Page::Account(id) = &self.page
             && let Some(now) = self.m.store.account(id)
             && now != self.base
@@ -291,10 +295,13 @@ impl App {
             if d.nick == b.nick {
                 d.nick = now.nick.clone();
             }
-            if d.farm.on == b.farm.on {
-                d.farm.on = now.farm.on;
+            if d.dig.on == b.dig.on {
+                d.dig.on = now.dig.on;
             }
-            (d.port, d.aim) = (now.port, now.aim);
+            if d.dig.chest == b.dig.chest {
+                d.dig.chest = now.dig.chest;
+            }
+            (d.port, d.mine) = (now.port, now.mine.clone());
             self.base = now;
         }
     }
@@ -380,8 +387,8 @@ impl App {
     /// false, gdy formularz wymaga poprawki.
     fn save(&mut self) -> bool {
         if let Page::Many(ids) = &self.page {
-            self.m.set_farm(ids, &self.draft.farm);
-            let text = format!("Zapisano ustawienia jabłek. Zmienione konta: {}", ids.len());
+            self.m.set_mine(ids, &self.draft.dig);
+            let text = format!("Zapisano ustawienia kopania. Zmienione konta: {}", ids.len());
             self.picked.clear();
             self.go(Page::Stats);
             self.toast(text, true);
@@ -410,7 +417,7 @@ impl App {
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             let (rect, _) = ui.allocate_exact_size(vec2(34.0, 34.0), Sense::hover());
-            apple(ui, rect);
+            pickaxe(ui, rect);
             ui.label(bold("Konta Minecraft").size(18.0));
         });
         ui.add_space(8.0);
@@ -449,7 +456,7 @@ impl App {
                 let v = self.view(&a.id);
                 let (word, color) = state_word(&v);
                 let word = if v.detail.is_empty() || v.status == Status::Online { note(&v).unwrap_or(word) } else { word };
-                let pace = self.pace(&a.id).map_or(String::new(), |p| format!("{}/h", stats::whole(p)));
+                let pace = self.pace(&a.id, None).map_or(String::new(), |p| format!("{}/h", stats::whole(p)));
                 if self.row(ui, Page::Account(a.id.clone()), &a.nick, word, Mark::Face(color), &pace) {
                     self.visit(Page::Account(a.id.clone()));
                 }
@@ -457,7 +464,7 @@ impl App {
         });
     }
 
-    /// Pozycja listy: obrazek, nazwa, opis i po prawej jablka na godzine.
+    /// Pozycja listy: obrazek, nazwa, opis i po prawej rudy na godzine.
     fn row(&self, ui: &mut Ui, page: Page, name: &str, note: &str, mark: Mark, right: &str) -> bool {
         let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::click());
         r.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
@@ -527,23 +534,24 @@ impl App {
         });
         ui.add_space(6.0);
         let help = "Serwer sprawdza, czy gra człowiek. Kliknij „Otwórz w Minecrafcie” i przejdź captchę. Po zamknięciu gry konto wróci do pracy.";
-        let detail = if v.captcha { help } else { v.detail.as_str() };
+        let refused = format!("{}. Konto nie będzie próbować w kółko. Wejdź na serwer tym nickiem w zwykłym Minecrafcie, przejdź weryfikację i dopiero wtedy kliknij „Uruchom”.", v.detail);
+        let detail = if v.captcha { help } else if v.refused { &refused } else { v.detail.as_str() };
         if !detail.is_empty() {
-            let color = if v.captcha { ORANGE } else if v.status == Status::Stopped { RED } else { AMBER };
+            let color = if v.captcha || v.refused { ORANGE } else if v.status == Status::Stopped { RED } else { AMBER };
             Frame::new().fill(CARD).corner_radius(10).inner_margin(Margin::symmetric(14, 10)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.add(Label::new(RichText::new(detail).color(color)).wrap().selectable(true));
             });
         }
         ui.horizontal(|ui| {
-            choice(ui, &mut self.tab, &[(Tab::Live, "Podgląd"), (Tab::Stats, "Statystyki"), (Tab::Farm, "Farma jabłek"), (Tab::Account, "Ustawienia")]);
+            choice(ui, &mut self.tab, &[(Tab::Live, "Podgląd"), (Tab::Stats, "Statystyki"), (Tab::Mine, "Kopanie"), (Tab::Account, "Ustawienia")]);
         });
         ui.add_space(2.0);
         // Staly identyfikator: pojawienie sie komunikatu wyzej nie moze przerwac pisania w polu.
         ui.scope_builder(UiBuilder::new().scope_id(Id::unique(("zakladka", id, self.tab as u8))), |ui| match self.tab {
             Tab::Live => self.live(ui, id, &cfg, &v),
             Tab::Stats => self.account_stats(ui, id),
-            Tab::Farm => self.with_save(ui, |app, ui| app.farm_form(ui)),
+            Tab::Mine => self.with_save(ui, |app, ui| app.mine_form(ui)),
             Tab::Account => self.with_save(ui, |app, ui| app.account_form(ui)),
         });
     }
@@ -604,35 +612,34 @@ impl App {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 let (rect, _) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::hover());
-                apple(ui, rect);
+                pickaxe(ui, rect);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let mut on = cfg.farm.on;
+                    let mut on = cfg.dig.on;
                     if switch(ui, &mut on, "").changed() {
-                        self.m.farm(id, on);
+                        self.m.mine(id, on);
                     }
                     ui.with_layout(Layout::top_down(Align::Min), |ui| {
                         ui.spacing_mut().item_spacing.y = 4.0;
-                        ui.label(bold(if cfg.farm.mode == FarmMode::Farma { "Farma jabłek" } else { "Sprzedawanie jabłek" }));
-                        let note = match (cfg.farm.on, online) {
-                            _ if !v.farm_note.is_empty() && (online || !cfg.farm.on) => v.farm_note.clone(),
-                            (false, _) => "Wyłączona".into(),
+                        ui.label(bold(v.height.map_or("Kopanie".into(), |y| format!("Kopanie na wysokości Y {y}"))));
+                        let note = match (cfg.dig.on, online) {
+                            _ if !v.note.is_empty() && (online || !cfg.dig.on) => v.note.clone(),
+                            (false, _) => "Wyłączone".into(),
                             (true, false) => "Włączy się, gdy konto wejdzie na serwer".into(),
                             (true, true) if v.open => "Czeka, bo konto jest otwarte w Minecrafcie".into(),
                             (true, true) => "Zaczyna".into(),
                         };
-                        ui.add(Label::new(RichText::new(note).color(DIM)).truncate());
+                        ui.add(Label::new(RichText::new(note).color(if v.trouble && online { AMBER } else { DIM })).truncate());
                         let s = &v.stats;
-                        if s.ticks > 0 || s.sold > 0 {
-                            let mut parts = vec![format!("jabłka {}", stats::whole(s.apples as f64)), format!("liście {}", stats::whole(s.cycles as f64))];
-                            let pace = self.pace(id).map_or(String::new(), |p| format!("{} jabłek na godzinę. ", stats::whole(p)));
-                            if s.sold > 0 {
-                                parts.push(format!("wystawione staki {}", s.sold));
-                            }
-                            ui.add(Label::new(format!("{pace}Od włączenia programu: {}", parts.join(", "))).truncate());
+                        if s.ticks > 0 {
+                            let mut kinds: Vec<(usize, u32)> = s.items.iter().copied().enumerate().filter(|(_, n)| *n > 0).collect();
+                            kinds.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+                            let list: Vec<String> = kinds.iter().take(4).map(|(k, n)| format!("{} {}", kind_name(*k).to_lowercase(), stats::whole(*n as f64))).collect();
+                            let pace = self.pace(id, None).map_or(String::new(), |p| format!("{} rud na godzinę. ", stats::whole(p)));
+                            let list = if list.is_empty() { "jeszcze nic".into() } else { list.join(", ") };
+                            ui.add(Label::new(format!("{pace}Od włączenia programu: {list}")).truncate());
                         }
-                        if let Some(speed) = v.speed.filter(|_| cfg.farm.mode == FarmMode::Farma) {
-                            let (text, good) = speed_text(speed as f64 / 10.0, cfg.farm.leaves_per_second(), v.open);
-                            ui.add(Label::new(RichText::new(text).color(if good { GREEN } else { AMBER })).wrap());
+                        if let Some((name, dist)) = &v.near {
+                            ui.add(Label::new(RichText::new(format!("W pobliżu: {name}, {dist} m")).color(AMBER)).truncate());
                         }
                     });
                 });
@@ -656,6 +663,18 @@ impl App {
                 });
             });
             let Some(h) = self.m.get(id) else { return };
+            Panel::top("logi").show_separator_line(false).frame(Frame::new()).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(dim("Czat i dziennik"));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if button(ui, "Kopiuj logi", Look::Plain).clicked() {
+                            let lines = h.shared.lines.lock().unwrap().clone();
+                            ui.copy_text(report(cfg, v, lines.iter()));
+                            self.toast("Skopiowano logi. Możesz je wkleić w rozmowie", true);
+                        }
+                    });
+                });
+            });
             let lines = h.shared.lines.lock().unwrap();
             if lines.is_empty() {
                 ui.centered_and_justified(|ui| ui.label(RichText::new("Tu pojawi się czat i to, co robi konto").color(DIM)));
@@ -671,7 +690,7 @@ impl App {
                         Kind::Chat => TEXT,
                         Kind::Me => GREEN,
                         Kind::Error => RED,
-                        Kind::Farm => AMBER,
+                        Kind::Mine => AMBER,
                     };
                     let mut job = text::LayoutJob::default();
                     let font = FontId::proportional(13.5);
@@ -860,15 +879,19 @@ enum Mark {
     Face(Color32),
 }
 
-/// Czy ustawiona szybkosc naprawde dziala, sprawdzone po lisciach potwierdzonych przez serwer.
-fn speed_text(now: f64, set: f64, open: bool) -> (String, bool) {
-    let number = |n: f64| format!("{n:.1}").trim_end_matches(".0").replace('.', ",");
-    let (part, both) = (now / set, format!("Liście na sekundę: {} z {}. ", number(now), number(set)));
-    match part {
-        0.8..1.25 => (both + "Ustawiona szybkość działa", true),
-        _ if open => (both + "W grze jest inna szybkość niż w ustawieniach. Zamknij okno gry i otwórz je jeszcze raz", false),
-        _ => (both + "Serwer nie nadąża. Zwiększ odstęp między ruchami", false),
+/// Dziennik do wklejenia w rozmowie. Bez hasla i bez adresu proxy.
+fn report<'a>(cfg: &AccountCfg, v: &View, lines: impl Iterator<Item = &'a konta::engine::Line>) -> String {
+    let proxy = net::parse_proxy(&cfg.proxy).ok().flatten();
+    let mut out = format!("Konta Minecraft {}, serwer {}, {}\n", update::VERSION, cfg.server, if proxy.is_some() { "z proxy" } else { "bez proxy" });
+    out += &format!("Stan: {}. {}\n", state_word(v).0, v.detail);
+    out += &format!("Kopanie: {}, {}. Pozycja: {:?}, życie {}, głód {}\n", if cfg.dig.on { "włączone" } else { "wyłączone" }, v.note, v.pos, v.health, v.food);
+    let zone = zone_seconds();
+    for l in lines {
+        let t = l.time.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64) + zone;
+        out += &format!("{:02}:{:02}:{:02} {}\n", t / 3600 % 24, t / 60 % 60, t % 60, l.text);
     }
+    let secrets = [proxy.as_ref().map_or("", |p| p.host.as_str()), proxy.as_ref().map_or("", |p| p.user.as_str()), proxy.as_ref().map_or("", |p| p.pass.as_str()), cfg.password.as_str()];
+    secrets.into_iter().filter(|s| s.len() > 2).fold(out, |o, s| o.replace(s, "***"))
 }
 
 /// Co konto wlasnie robi albo dlaczego nie dziala.
@@ -876,7 +899,7 @@ fn note(v: &View) -> Option<&str> {
     if !v.detail.is_empty() {
         return Some(&v.detail);
     }
-    (v.status == Status::Online && !v.open && !v.captcha && !v.farm_note.is_empty()).then_some(&v.farm_note)
+    (v.status == Status::Online && !v.open && !v.captcha && !v.note.is_empty()).then_some(&v.note)
 }
 
 fn state_word(v: &View) -> (&'static str, Color32) {
@@ -886,6 +909,7 @@ fn state_word(v: &View) -> (&'static str, Color32) {
         Status::Online => ("Na serwerze", GREEN),
         Status::Connecting => ("Łączy się", AMBER),
         Status::Waiting => ("Czeka", AMBER),
+        Status::Stopped if v.refused => ("Weryfikacja na serwerze", ORANGE),
         Status::Stopped if !v.detail.is_empty() => ("Wyłączone z powodu błędu", RED),
         Status::Stopped => ("Wyłączone", Color32::from_rgb(0x6c, 0x73, 0x80)),
     }
@@ -936,3 +960,18 @@ fn keep_awake(on: bool) {
 
 #[cfg(not(windows))]
 fn keep_awake(_: bool) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn logi_bez_sekretow() {
+        let cfg = AccountCfg { proxy: "10.20.30.40:1080:janek:tajne".into(), password: "haslo123".into(), server: "a.pl".into(), ..Default::default() };
+        let line = |t: &str| konta::engine::Line { time: UNIX_EPOCH, kind: Kind::Info, text: t.into() };
+        let lines = [line("Łączę z a.pl przez proxy 10.20.30.40:1080"), line("Wpisz /login haslo123")];
+        let out = report(&cfg, &View::default(), lines.iter());
+        assert!(out.contains("Łączę z a.pl") && out.contains("z proxy"));
+        assert!(["10.20.30.40", "janek", "tajne", "haslo123"].iter().all(|s| !out.contains(s)), "{out}");
+    }
+}

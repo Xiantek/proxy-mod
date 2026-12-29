@@ -1,5 +1,5 @@
 //! Spadanie, woda i odrzut dla konta bez okna. Bez tego postac wisialaby w powietrzu
-//! i serwer wyrzucalby ja za latanie. Zasady jak w prismarine-physics (MIT), bez chodzenia.
+//! i serwer wyrzucalby ja za latanie. Zasady jak w prismarine-physics (MIT). Chodzi tylko przy kopaniu.
 use std::sync::LazyLock;
 
 use crate::data::GAME;
@@ -171,13 +171,23 @@ fn flow(w: &World, p: Pos) -> Vec3 {
     unit(f)
 }
 
+/// Wcisniete klawisze. Kierunek chodzenia to kierunek patrzenia.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Walk {
+    pub forward: bool,
+    pub jump: bool,
+    pub sprint: bool,
+}
+
 #[derive(Default)]
 pub struct Body {
     in_web: bool,
+    /// Postac uderzyla w sciane.
+    pub wall: bool,
 }
 
 impl Body {
-    pub fn tick(&mut self, s: &mut State) {
+    pub fn tick(&mut self, s: &mut State, walk: Walk) {
         if s.health <= 0.0 || s.flying || s.gamemode() == "spectator" || !s.world.has(s.me.pos.x, s.me.pos.z) {
             return;
         }
@@ -185,13 +195,24 @@ impl Body {
         let level = |id: i64| s.effects.get(&id).map_or(0.0, |a| *a as f64 + 1.0);
         let (levitation, slow, dolphin) = (level(24), level(27), level(29));
         let mut m = Move { w: &s.world, pos: s.me.pos, vel: s.me.vel, ground: s.me.on_ground, web: self.in_web, wall: false };
-        m.simulate(levitation, slow > 0.0, dolphin > 0.0);
+        let yaw = s.me.yaw.to_radians();
+        let keys = Keys { walk, dir: (-yaw.sin(), yaw.cos()), speed: s.attribute("generic.movement_speed", 0.1), boost: level(7) * 0.1 };
+        m.simulate(&keys, levitation, slow > 0.0, dolphin > 0.0);
         let (pos, vel, ground, web) = (m.pos, m.vel, m.ground, m.web);
+        self.wall = m.wall;
         if [pos.x, pos.y, pos.z].iter().all(|v| v.is_finite()) {
             (s.me.pos, s.me.vel, s.me.on_ground) = (pos, vel, ground);
             self.in_web = web;
         }
     }
+}
+
+struct Keys {
+    walk: Walk,
+    dir: (f64, f64),
+    speed: f64,
+    /// Wyzszy skok z efektu.
+    boost: f64,
 }
 
 struct Move<'a> {
@@ -204,7 +225,15 @@ struct Move<'a> {
 }
 
 impl Move<'_> {
-    fn simulate(&mut self, levitation: f64, slow: bool, dolphin: bool) {
+    /// Rozpedza postac tam, gdzie patrzy.
+    fn push(&mut self, k: &Keys, by: f64) {
+        if k.walk.forward {
+            self.vel.x += k.dir.0 * by * 0.98;
+            self.vel.z += k.dir.1 * by * 0.98;
+        }
+    }
+
+    fn simulate(&mut self, k: &Keys, levitation: f64, slow: bool, dolphin: bool) {
         let here = Aabb::player(self.pos);
         let mut push = Vec3::default();
         let mut wet = false;
@@ -228,6 +257,10 @@ impl Move<'_> {
         let gravity = GRAVITY * if self.vel.y <= 0.0 && slow { 0.125 } else { 1.0 };
         if wet || lava {
             let from = self.pos.y;
+            if k.walk.jump {
+                self.vel.y += 0.04;
+            }
+            self.push(k, 0.02);
             let inertia = if wet { 0.8 } else { 0.5 };
             let sideways = if wet && dolphin { 0.96 } else { inertia };
             self.step(self.vel);
@@ -243,7 +276,7 @@ impl Move<'_> {
             }
         } else {
             let under = block(self.w, Vec3::new(self.pos.x, self.pos.y - 1.0, self.pos.z).floor());
-            let inertia = match under {
+            let inertia: f64 = match under {
                 Some((b, _)) if self.ground => {
                     0.91 * match b {
                         b if b == IDS.slime => 0.8,
@@ -254,6 +287,16 @@ impl Move<'_> {
                 }
                 _ => 0.91,
             };
+            if k.walk.jump && self.ground {
+                self.vel.y = 0.42 + k.boost;
+                if k.walk.sprint {
+                    self.vel.x += k.dir.0 * 0.2;
+                    self.vel.z += k.dir.1 * 0.2;
+                }
+            }
+            let sprint = if k.walk.sprint { 1.3 } else { 1.0 };
+            let slip: f64 = inertia / 0.91;
+            self.push(k, if self.ground { k.speed * sprint * 0.216_000_02 / slip.powi(3) } else { 0.02 * sprint });
             if self.on_ladder() {
                 self.vel.x = self.vel.x.clamp(-0.15, 0.15);
                 self.vel.z = self.vel.z.clamp(-0.15, 0.15);

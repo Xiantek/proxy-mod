@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
-use crate::store::{FarmCfg, SavedGame};
+use crate::store::SavedGame;
 
 struct Java {
     exe: Option<PathBuf>,
@@ -115,26 +115,6 @@ pub fn capture() -> Result<SavedGame, String> {
         dir: dir.map(|d| d.to_string_lossy().into_owned()),
         version: option(&game.args, "--version").unwrap_or_default(),
     })
-}
-
-/// Mod Apple Bot w oknie gry ma wlasny plik ustawien. Dostaje z aplikacji szybkosc farmienia, reszta zostaje, jak byla.
-pub fn apple_bot(game: &SavedGame, farm: &FarmCfg) {
-    let Some(dir) = game.dir.as_ref().map(Path::new) else { return };
-    let file = dir.join("config/BK-Mods/BK-Apple/config.json");
-    let installed = || std::fs::read_dir(dir.join("mods")).is_ok_and(|l| l.flatten().any(|f| f.file_name().to_string_lossy().to_lowercase().contains("applebot")));
-    let mut all = match std::fs::read_to_string(&file) {
-        Ok(text) => match serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&text) {
-            Ok(all) => all,
-            Err(_) => return,
-        },
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound && installed() => Default::default(),
-        Err(_) => return,
-    };
-    all.insert("tickDelay".into(), farm.delay.min(20).into());
-    all.insert("turboMode".into(), farm.turbo.into());
-    // Bez tego pliku gra tez dziala, wiec blad zapisu nie moze zatrzymac otwierania.
-    let _ = std::fs::create_dir_all(file.parent().unwrap_or(dir));
-    let _ = serde_json::to_vec_pretty(&all).map(|text| std::fs::write(&file, text));
 }
 
 /// Podmienia ilosc pamieci. Ustawienia Javy musza stac przed nazwa programu.

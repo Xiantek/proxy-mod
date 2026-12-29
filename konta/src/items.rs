@@ -34,24 +34,45 @@ pub fn lore(item: &Val) -> String {
     normalize(&lines.iter().map(of).collect::<Vec<_>>().join(" "))
 }
 
-pub fn is_leaves(item: &Val) -> bool {
-    name(item).contains("leaves")
+/// Ile glodu zaspokaja. 0, gdy tego sie nie je.
+pub fn nutrition(item: &Val) -> i64 {
+    match component(item, "food") {
+        Some(f) => f.get("nutrition").int().max(1),
+        None => info(item).map_or(0, |i| i.food),
+    }
 }
 
-pub fn is_apple(item: &Val) -> bool {
-    name(item) == "apple"
+/// Ile sztuk miesci jeden stos.
+pub fn stack(item: &Val) -> i64 {
+    component(item, "max_stack_size").map(Val::int).or_else(|| info(item).map(|i| i.stack)).unwrap_or(64)
 }
 
-pub fn is_shears(item: &Val) -> bool {
-    name(item) == "shears"
+pub struct Tool {
+    /// 1 kilof, 2 lopata, 3 siekiera, 4 motyka
+    pub kind: u8,
+    /// 1 drewno i zloto, 2 kamien i miedz, 3 zelazo, 4 diament i netheryt
+    pub tier: u8,
+    pub speed: f64,
 }
 
-pub fn is_iron(item: &Val) -> bool {
-    name(item) == "iron_ingot"
+pub fn tool(name: &str) -> Option<Tool> {
+    let (material, kind) = name.rsplit_once('_')?;
+    let kind = ["pickaxe", "shovel", "axe", "hoe"].iter().position(|k| *k == kind)? as u8 + 1;
+    let (tier, speed) = match material {
+        "wooden" => (1, 2.0),
+        "golden" => (1, 12.0),
+        "stone" => (2, 4.0),
+        "copper" => (2, 5.0),
+        "iron" => (3, 6.0),
+        "diamond" => (4, 8.0),
+        "netherite" => (4, 9.0),
+        _ => return None,
+    };
+    Some(Tool { kind, tier, speed })
 }
 
-pub fn is_food(item: &Val) -> bool {
-    info(item).is_some_and(|i| i.food) || component(item, "food").is_some()
+pub fn is_pickaxe(item: &Val) -> bool {
+    name(item).ends_with("_pickaxe")
 }
 
 pub struct Wear {

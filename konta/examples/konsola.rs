@@ -1,5 +1,5 @@
 //! Narzedzie do testow: te same konta, ale sterowane tekstem. Uzycie: konsola <folder danych>
-//! Polecenia: start ID, stop ID, start, stop, say ID TEKST, farm ID on|off, set ID POLE JSON, capture, open ID, view, log ID [N], quit
+//! Polecenia: start ID, stop ID, start, stop, say ID TEKST, mine ID on|off, trip ID, chest ID, set ID POLE JSON, capture, open ID, view, log ID [N], quit
 use std::io::BufRead;
 use std::path::Path;
 use std::sync::Arc;
@@ -25,7 +25,9 @@ fn main() {
             "start" => m.start(id),
             "stop" => m.stop(id),
             "say" => m.get(id).unwrap().cmd(Cmd::Say(rest.into())),
-            "farm" => m.farm(id, rest == "on"),
+            "mine" => m.mine(id, rest == "on"),
+            "trip" => m.get(id).unwrap().cmd(Cmd::Trip(konta::mine::Trip::Start)),
+            "chest" => m.get(id).unwrap().cmd(Cmd::PickChest),
             "set" => {
                 let mut v = serde_json::to_value(store.account(id).unwrap_or_default()).unwrap();
                 let (key, value) = rest.split_once(' ').unwrap();

@@ -225,31 +225,30 @@ pub fn face(ui: &Ui, rect: Rect, nick: &str) {
     }
 }
 
-const APPLE: &str = include_str!("jablko.txt");
+const PICKAXE: &str = include_str!("kilof.txt");
 
-fn apple_color(c: u8) -> Color32 {
+fn pickaxe_color(c: u8) -> Color32 {
     match c {
-        b'g' => Color32::from_rgb(126, 200, 80),
-        b'b' => Color32::from_rgb(110, 74, 46),
-        b'r' => Color32::from_rgb(226, 58, 62),
-        b'R' => Color32::from_rgb(244, 96, 92),
-        b'w' => Color32::from_rgb(255, 214, 206),
-        b'd' => Color32::from_rgb(160, 30, 44),
+        b'k' => Color32::from_rgb(26, 74, 84),
+        b'D' => Color32::from_rgb(118, 240, 232),
+        b'd' => Color32::from_rgb(52, 190, 188),
+        b'b' => Color32::from_rgb(122, 84, 54),
+        b'B' => Color32::from_rgb(166, 120, 76),
         _ => Color32::TRANSPARENT,
     }
 }
 
-pub fn apple(ui: &Ui, rect: Rect) {
+pub fn pickaxe(ui: &Ui, rect: Rect) {
     let size = rect.width() / 16.0;
-    for (y, row) in APPLE.lines().enumerate() {
+    for (y, row) in PICKAXE.lines().enumerate() {
         for (x, c) in row.bytes().enumerate().filter(|(_, c)| *c != b'.') {
             let at = rect.min + vec2(x as f32, y as f32) * size;
-            ui.painter().rect_filled(Rect::from_min_size(at, vec2(size, size)).expand(0.2), 0, apple_color(c));
+            ui.painter().rect_filled(Rect::from_min_size(at, vec2(size, size)).expand(0.2), 0, pickaxe_color(c));
         }
     }
 }
 
 pub fn icon() -> IconData {
-    let row = |r: &str| r.bytes().flat_map(|c| [apple_color(c).to_array(); 4]).flatten().collect::<Vec<u8>>();
-    IconData { rgba: APPLE.lines().flat_map(|r| row(r).repeat(4)).collect(), width: 64, height: 64 }
+    let row = |r: &str| r.bytes().flat_map(|c| [pickaxe_color(c).to_array(); 4]).flatten().collect::<Vec<u8>>();
+    IconData { rgba: PICKAXE.lines().flat_map(|r| row(r).repeat(4)).collect(), width: 64, height: 64 }
 }

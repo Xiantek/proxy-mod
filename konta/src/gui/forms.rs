@@ -1,8 +1,12 @@
-//! Formularze: nowe konto, ustawienia konta i farmy, okno Minecrafta.
+//! Formularze: nowe konto, ustawienia konta i kopania, okno Minecrafta.
 use eframe::egui::*;
-use konta::store::FarmMode;
+use konta::engine::Cmd;
+use konta::mine::Trip;
+use konta::ore::{ORES, Ore, best_y, block_id};
+use konta::store::{Height, Way};
 use konta::{net, shortcut, update};
 
+use super::pixels::ore_block;
 use super::theme::*;
 use super::{App, Ask, Check, Done, Login, Page, Update};
 
@@ -28,6 +32,78 @@ fn section(ui: &mut Ui, title: &str, content: impl FnOnce(&mut Ui)) {
     ui.add_space(4.0);
 }
 
+/// Kafelki rud. Klikniecie zaznacza albo odznacza.
+fn ore_grid(ui: &mut Ui, ores: &mut Vec<Ore>) {
+    let gap = 8.0;
+    // Dwanascie rud w rownych rzedach.
+    let columns = [6.0, 4.0, 3.0].into_iter().find(|c| ui.available_width() / c >= 132.0).unwrap_or(2.0);
+    let size = vec2((ui.available_width() - gap * (columns - 1.0)) / columns, 54.0);
+    for row in ORES.chunks(columns as usize) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            for ore in row {
+                let on = ores.contains(ore);
+                let (rect, r) = ui.allocate_exact_size(size, Sense::click());
+                r.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, on, ore.name()));
+                let fill = if on { Color32::from_rgb(0x1b, 0x33, 0x25) } else if r.hovered() { HOVER } else { FIELD };
+                ui.painter().rect(rect, 10, fill, Stroke::new(if on { 1.5 } else { 1.0 }, if on || r.has_focus() { GREEN } else { LINE }), StrokeKind::Inside);
+                ore_block(ui, Rect::from_center_size(pos2(rect.left() + 27.0, rect.center().y), Vec2::splat(30.0)), *ore as usize);
+                ui.painter().text(pos2(rect.left() + 52.0, rect.center().y - 8.0), Align2::LEFT_CENTER, ore.name(), FontId::proportional(14.0), if on { TEXT } else { DIM });
+                ui.painter().text(pos2(rect.left() + 52.0, rect.center().y + 10.0), Align2::LEFT_CENTER, format!("Y {}", ore.y(false)), FontId::proportional(12.0), DIM);
+                if r.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                    if on { ores.retain(|o| o != ore) } else { ores.push(*ore) }
+                }
+            }
+        });
+    }
+}
+
+/// Przekroj swiata: kazda kolumna to jedna kratka wysokosci. Zwraca kliknieta wysokosc.
+fn levels(ui: &mut Ui, now: Option<i32>, ores: &[Ore]) -> Option<i32> {
+    const LOW: i32 = -59;
+    const HIGH: i32 = 100;
+    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 92.0), Sense::click_and_drag());
+    let bar = Rect::from_min_max(pos2(rect.left(), rect.top() + 26.0), pos2(rect.right(), rect.bottom() - 20.0));
+    let step = bar.width() / (HIGH - LOW + 1) as f32;
+    let x = |y: i32| bar.left() + (y - LOW) as f32 * step;
+    let p = ui.painter();
+    for y in LOW..=HIGH {
+        // Od lupkow przez kamien do ziemi.
+        let base = if y < 0 { Color32::from_rgb(0x34, 0x36, 0x40) } else if y < 60 { Color32::from_rgb(0x4d, 0x51, 0x5b) } else { Color32::from_rgb(0x5a, 0x46, 0x33) };
+        let shade = if y.rem_euclid(2) == 0 { base } else { base.gamma_multiply(0.86) };
+        p.rect_filled(Rect::from_min_max(pos2(x(y), bar.top()), pos2(x(y) + step, bar.bottom())), 0, shade);
+    }
+    let small = FontId::proportional(12.0);
+    for y in [-59, -40, -20, 0, 20, 40, 60, 80, 100] {
+        let align = if y == LOW { Align2::LEFT_TOP } else if y == HIGH { Align2::RIGHT_TOP } else { Align2::CENTER_TOP };
+        p.text(pos2(if y == HIGH { bar.right() } else { x(y) }, bar.bottom() + 4.0), align, y.to_string(), small.clone(), DIM);
+    }
+    // Zaznaczone rudy leza na swoich wysokosciach, jedna nad druga.
+    let mut used: Vec<i32> = Vec::new();
+    for o in ores {
+        let y = o.y(false);
+        let row = used.iter().filter(|u| (**u - y).abs() < 3).count().min(2);
+        used.push(y);
+        ore_block(ui, Rect::from_center_size(pos2(x(y) + step / 2.0, bar.bottom() - 9.0 - row as f32 * 14.0), Vec2::splat(12.0)), *o as usize);
+    }
+    let at = |px: f32| (LOW + ((px - bar.left()) / step).floor() as i32).clamp(LOW, HIGH);
+    let hover = r.hover_pos().map(|h| at(h.x));
+    for (y, color, strong) in [(hover, DIM, false), (now, GREEN, true)] {
+        let Some(y) = y else { continue };
+        let px = x(y.clamp(LOW, HIGH)) + step / 2.0;
+        p.vline(px, bar.top() - 3.0..=bar.bottom(), Stroke::new(if strong { 3.0 } else { 1.5 }, color));
+        if strong || now != Some(y) && now.is_none_or(|n| (x(n) - x(y)).abs() > 50.0) {
+            let g = p.layout_no_wrap(format!("Y {y}"), FontId::new(14.0, FontFamily::Name("gruby".into())), color);
+            p.galley(pos2((px - g.size().x / 2.0).clamp(rect.left(), rect.right() - g.size().x), rect.top()), g, color);
+        }
+    }
+    r.widget_info(|| WidgetInfo::labeled(Role::Slider, true, "Wysokość tunelu"));
+    let click = r.is_pointer_button_down_on() || r.clicked();
+    let pos = r.interact_pointer_pos();
+    r.on_hover_cursor(CursorIcon::PointingHand);
+    pos.filter(|_| click).map(|p| at(p.x))
+}
+
 impl App {
     pub fn new_account(&mut self, ui: &mut Ui) {
         ui.heading("Nowe konto");
@@ -48,7 +124,7 @@ impl App {
             if premium {
                 self.microsoft(ui);
             } else {
-                field(ui, "Nick", "", |ui| drop(input(ui, &mut self.draft.nick, "np. Jablkowy123")));
+                field(ui, "Nick", "", |ui| drop(input(ui, &mut self.draft.nick, "np. Kopacz123")));
             }
             field(ui, "Serwer", "", |ui| drop(input(ui, &mut self.draft.server, "serwer.pl")));
         });
@@ -206,62 +282,189 @@ impl App {
         }
     }
 
-    pub fn farm_form(&mut self, ui: &mut Ui) {
-        let f = &mut self.draft.farm;
-        section(ui, "Co robi konto", |ui| {
-            choice(ui, &mut f.mode, &[(FarmMode::Farma, "Farmi jabłka"), (FarmMode::Sprzedaz, "Sprzedaje jabłka ze skrzynki")]);
-            let how = if f.mode == FarmMode::Farma {
-                "Otwórz konto w Minecrafcie, stań na farmie, wyceluj w miejsce na liście i zamknij okno. W pasku: slot 1 nożyce, slot 2 jedzenie, dalej liście."
-            } else {
-                "Otwórz konto w Minecrafcie, wyceluj w skrzynkę z jabłkami i zamknij okno. Konto bierze pełne staki i wystawia je komendą."
-            };
-            ui.add(Label::new(RichText::new(how).color(DIM)).wrap());
+    pub fn mine_form(&mut self, ui: &mut Ui) {
+        let many = matches!(self.page, Page::Many(_));
+        let id = self.base.id.clone();
+        section(ui, "Co kopać", |ui| {
+            let d = &mut self.draft.dig;
+            ui.add(Label::new(RichText::new("Kliknij rudy, których konto ma szukać. Po drodze wykopie całe żyły.").color(DIM)).wrap());
+            ui.add_space(4.0);
+            ore_grid(ui, &mut d.ores);
+            ui.horizontal(|ui| {
+                if button(ui, "Wszystkie", Look::Plain).clicked() {
+                    d.ores = ORES.to_vec();
+                }
+                if button(ui, "Wyczyść", Look::Plain).clicked() {
+                    d.ores.clear();
+                }
+            });
+            ui.add_space(4.0);
+            let mut add = false;
+            field(ui, "Własne bloki", "Nazwa z gry po angielsku, np. ancient_debris albo glowstone.", |ui| {
+                ui.horizontal(|ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        add = button(ui, "Dodaj", Look::Plain).clicked();
+                        let r = input(ui, &mut self.block, "ancient_debris");
+                        add |= r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                    });
+                });
+            });
+            if add && !self.block.trim().is_empty() {
+                match block_id(&self.block) {
+                    Some(b) => {
+                        if !d.blocks.contains(&b) {
+                            d.blocks.push(b);
+                        }
+                        self.block.clear();
+                    }
+                    None => self.toast = Some((format!("Nie ma bloku „{}”", self.block.trim()), false, std::time::Instant::now() + std::time::Duration::from_secs(5))),
+                }
+            }
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                let mut gone = None;
+                for (i, b) in d.blocks.iter().enumerate() {
+                    if button(ui, &format!("{b}  ×"), Look::Soft).on_hover_text("Usuń z listy").clicked() {
+                        gone = Some(i);
+                    }
+                }
+                gone.map(|i| d.blocks.remove(i));
+            });
         });
-        if f.mode == FarmMode::Farma {
-            section(ui, "Farmienie", |ui| {
-                field(ui, "Szybkość", "", |ui| choice(ui, &mut f.turbo, &[(true, "Szybko (turbo)"), (false, "Spokojnie")]));
-                field(ui, "Odstęp między ruchami", "1 to najszybciej, 20 to jedna sekunda. Gdy serwer nie nadąża, zwiększ.", |ui| number(ui, &mut f.delay, 1..=40, ""));
-                field(ui, "Naprawa nożyc", "", |ui| choice(ui, &mut f.repair, &[(0, "Nie naprawiaj"), (1, "Komendą"), (2, "Rób nowe z żelaza")]));
-                when(ui, f.repair == 1, |ui| field(ui, "Komenda naprawy", "", |ui| drop(input(ui, &mut f.repair_command, "/repair"))));
-                field(ui, "Komenda powrotu na farmę", "Np. /home farma. Konto użyje jej, gdy po wejściu albo śmierci stoi gdzie indziej. Puste pole: bez komendy.", |ui| drop(input(ui, &mut f.home_command, "/home farma")));
-                switch(ui, &mut f.eat, "Jedz, gdy konto jest głodne (jedzenie w pasku)");
-                switch(ui, &mut f.sell_along, "Sprzedawaj jabłka w trakcie farmienia");
+        let d = &mut self.draft.dig;
+        section(ui, "Na jakiej kratce (wysokość Y)", |ui| {
+            choice(ui, &mut d.height, &[(Height::Auto, "Najlepsza dla rud"), (Height::Own, "Moja wysokość"), (Height::Start, "Tam, gdzie stoi")]);
+            ui.add_space(4.0);
+            let best = best_y(&d.ores, false);
+            let shown = match d.height {
+                Height::Auto => best,
+                Height::Own => Some(d.y),
+                Height::Start => None,
+            };
+            if let Some(y) = levels(ui, shown, &d.ores) {
+                (d.height, d.y) = (Height::Own, y);
+            }
+            let text = match (d.height, shown) {
+                (Height::Start, _) => "Tunel pójdzie na tej wysokości, na której stoi konto w chwili włączenia kopania.".to_owned(),
+                (Height::Auto, None) => "Zaznacz rudę, żeby program sam wybrał wysokość.".into(),
+                (Height::Auto, Some(y)) => format!("Tunel pójdzie na Y {y}, a w Netherze na Y {}. Konto samo zejdzie tam po schodkach.", best_y(&d.ores, true).unwrap_or(y)),
+                (Height::Own, _) => "Konto samo zejdzie albo wejdzie na tę wysokość po schodkach.".into(),
+            };
+            ui.add(Label::new(dim(text)).wrap());
+            if d.height == Height::Own {
+                ui.horizontal(|ui| {
+                    ui.label("Dokładnie Y");
+                    ui.add(DragValue::new(&mut d.y).range(-59..=250).speed(0.2));
+                });
+            }
+            ui.add_space(6.0);
+            field(ui, "W którą stronę", "Przy przeszkodach, granicy i cudzym terenie konto samo zmienia kierunek.", |ui| {
+                choice(ui, &mut d.way, &[(Way::Look, "Tam, gdzie patrzy"), (Way::North, "Północ"), (Way::East, "Wschód"), (Way::South, "Południe"), (Way::West, "Zachód")]);
             });
-            section(ui, "Skrzynki obok konta", |ui| {
-                switch(ui, &mut f.restock, "Bierz liście i nożyce ze skrzynki");
-                switch(ui, &mut f.dump, "Odkładaj jabłka do skrzynki");
-                when(ui, f.dump, |ui| field(ui, "Odkładaj co tyle liści", "", |ui| number(ui, &mut f.dump_cycles, 10..=100_000, "")));
-                if f.dump || f.restock {
-                    field(ui, "Skrzynka na jabłka", "Skrzynka z liśćmi stoi po drugiej stronie.", |ui| choice(ui, &mut f.apples_right, &[(true, "Po prawej"), (false, "Po lewej")]));
+        });
+        section(ui, "Kopanie", |ui| {
+            field(ui, "Zasięg szukania rud", "Z tylu bloków od tunelu konto podchodzi do rudy.", |ui| number(ui, &mut d.reach, 1..=8, ""));
+            switch(ui, &mut d.avoid, "Omijaj lawę, wodę i przepaście");
+            switch(ui, &mut d.collect, "Zbieraj to, co wypadnie z rud");
+            switch(ui, &mut d.sprint, "Biegnij, gdy droga jest wolna");
+        });
+        section(ui, "Jedzenie i naprawa", |ui| {
+            switch(ui, &mut d.eat, "Jedz, gdy konto jest głodne (jedzenie w pasku)");
+            when(ui, d.eat, |ui| {
+                field(ui, "Jedz, gdy głód spadnie do", "Pełny pasek to 20.", |ui| drop(ui.add(DragValue::new(&mut d.hunger).range(2..=19).speed(0.1))));
+            });
+            switch(ui, &mut d.repair, "Naprawiaj kilof komendą");
+            when(ui, d.repair, |ui| {
+                field(ui, "Naprawiaj, gdy zostanie tyle wytrzymałości", "", |ui| drop(ui.add(DragValue::new(&mut d.repair_left).range(5..=300).speed(0.5))));
+                field(ui, "Komenda naprawy", "", |ui| drop(input(ui, &mut d.repair_command, "/repair")));
+            });
+        });
+        let mut command = None;
+        section(ui, "Pełny ekwipunek", |ui| {
+            switch(ui, &mut d.sell, "Sprzedawaj śmieci i niezaznaczone rudy (/sell, potem /kosz)");
+            switch(ui, &mut d.stash, "Zanoś rudy do skrzynki w bazie");
+            when(ui, d.stash, |ui| {
+                let how = "Konto zapisuje miejsce w ostatnim domu z menu /sethome, teleportuje się do bazy, odkłada rudy i wraca przez /home. Ostatni dom zostanie nadpisany.";
+                ui.add(Label::new(dim(how)).wrap());
+                field(ui, "Od ilu stosów rud", "", |ui| drop(ui.add(DragValue::new(&mut d.stash_stacks).range(1..=27).speed(0.1))));
+                field(ui, "Komenda do bazy", "", |ui| drop(input(ui, &mut d.base_command, "/p dom")));
+                let mut own = d.chest.is_some();
+                if switch(ui, &mut own, "Zawsze ta sama skrzynka").changed() {
+                    d.chest = own.then_some((0, 64, 0));
+                }
+                if let Some(c) = &mut d.chest {
+                    ui.horizontal(|ui| {
+                        for (name, v) in [("x", &mut c.0), ("y", &mut c.1), ("z", &mut c.2)] {
+                            ui.label(RichText::new(name).color(DIM));
+                            ui.add(DragValue::new(v).speed(0.5));
+                        }
+                    });
+                } else {
+                    ui.add(Label::new(dim("Teraz konto samo szuka skrzynki koło miejsca teleportu.")).wrap());
+                }
+                if !many && button(ui, "Użyj skrzynki, na którą patrzy postać", Look::Plain).clicked() {
+                    command = Some((Cmd::PickChest, "Sprawdzam, na co patrzy postać. Wynik jest w Podglądzie"));
+                }
+                let mut shaft = d.shaft.is_some();
+                if switch(ui, &mut shaft, "Do skrzynki zjeżdża się szybem").changed() {
+                    d.shaft = shaft.then_some((0, 0));
+                }
+                if let Some(s) = &mut d.shaft {
+                    ui.horizontal(|ui| {
+                        for (name, v) in [("x", &mut s.0), ("z", &mut s.1)] {
+                            ui.label(RichText::new(name).color(DIM));
+                            ui.add(DragValue::new(v).speed(0.5));
+                        }
+                    });
+                    ui.add(Label::new(dim("Wpisz współrzędne szybu. Bez nich konto samo szuka szybu koło miejsca teleportu.")).wrap());
+                }
+                if !many {
+                    ui.add_space(4.0);
+                    ui.label("Wypróbuj:");
+                    ui.horizontal_wrapped(|ui| {
+                        for (name, trip) in [("Odłóż i wróć", Trip::Start), ("Zapisz dom", Trip::Save), ("Wróć przez /home", Trip::Home)] {
+                            if button(ui, name, Look::Plain).clicked() {
+                                command = Some((Cmd::Trip(trip), "Konto zaczyna. Przebieg widać w Podglądzie"));
+                            }
+                        }
+                    });
                 }
             });
-            section(ui, "Przerwy", |ui| {
-                field(ui, "Przerwa co tyle liści", "0 oznacza bez przerw.", |ui| number(ui, &mut f.pause_every, 0..=100_000, ""));
-                when(ui, f.pause_every > 0, |ui| field(ui, "Długość przerwy", "", |ui| number(ui, &mut f.pause_seconds, 0..=3600, " s")));
+            switch(ui, &mut d.leave_full, "Wyjdź z serwera, gdy nie ma już miejsca");
+        });
+        section(ui, "Ochrona", |ui| {
+            switch(ui, &mut d.leave_player, "Wyjdź z serwera, gdy zbliży się gracz");
+            when(ui, d.leave_player, |ui| {
+                field(ui, "Z tylu bloków", "Twoje konta z tego programu się nie liczą.", |ui| number(ui, &mut d.player_radius, 10..=128, ""));
+                switch(ui, &mut d.only_listed, "Pomijaj postacie, których nie ma na liście graczy (Tab)");
             });
-        }
-        if f.mode == FarmMode::Sprzedaz || f.sell_along {
-            section(ui, "Sprzedaż", |ui| {
-                field(ui, "Komenda sprzedaży pełnego staka (64)", "Wpisz ją dokładnie tak, jak na swoim serwerze.", |ui| drop(input(ui, &mut f.sell_command, "/ah wystaw 4500")));
-                switch(ui, &mut f.sell_on_sale, "Gdy rynek jest pełny, czekaj aż ktoś kupi");
-                when(ui, !f.sell_on_sale, |ui| field(ui, "Próbuj ponownie co", "", |ui| number(ui, &mut f.sell_retry, 5..=600, " s")));
-                if f.mode == FarmMode::Sprzedaz {
-                    switch(ui, &mut f.merge, "Łącz niepełne staki ze skrzynki");
-                }
-            });
+            switch(ui, &mut d.leave_health, "Wyjdź z serwera, gdy konto ma mało życia");
+            when(ui, d.leave_health, |ui| field(ui, "Od tylu serc", "", |ui| drop(ui.add(DragValue::new(&mut d.hearts).range(1.0..=10.0).speed(0.05).custom_formatter(|v, _| format!("{:.1}", (v * 2.0).round() / 2.0).replace('.', ","))))));
+            switch(ui, &mut d.only_mining, "Pilnuj tylko wtedy, gdy konto kopie");
+            ui.add(Label::new(dim("Po takim wyjściu konto nie wraca samo. Kliknij „Uruchom”, gdy będzie bezpiecznie.")).wrap());
+            ui.add_space(6.0);
+            field(ui, "Komenda powrotu do kopalni", "Np. /home. Konto użyje jej, gdy po śmierci albo wejściu stoi daleko od kopalni. Puste pole: czeka na Ciebie.", |ui| drop(input(ui, &mut d.home_command, "/home")));
+        });
+        if let Some((cmd, text)) = command {
+            if self.draft != self.base {
+                self.toast("Najpierw zapisz zmiany", false);
+            } else if let Some(h) = self.m.get(&id) {
+                h.cmd(cmd);
+                self.toast(text, true);
+            }
         }
     }
 
-    /// Jedne ustawienia farmy dla wszystkich zaznaczonych kont.
+    /// Jedne ustawienia kopania dla wszystkich zaznaczonych kont.
     pub fn many(&mut self, ui: &mut Ui, ids: &[String]) {
         let names: Vec<String> = self.m.store.data().accounts.into_iter().filter(|a| ids.contains(&a.id)).map(|a| a.nick).collect();
-        ui.heading("Ustawienia jabłek");
+        ui.heading("Ustawienia kopania");
         ui.add(Label::new(RichText::new(format!("Zaznaczone konta ({}): {}", names.len(), names.join(", "))).color(DIM)).truncate());
         if let Some(first) = names.first().filter(|_| names.len() > 1) {
             ui.add(Label::new(dim(format!("Na początku widać ustawienia konta {first}. Po zapisaniu dostaną je wszystkie zaznaczone."))).wrap());
         }
         ui.add_space(6.0);
-        self.with_save(ui, |app, ui| app.farm_form(ui));
+        self.with_save(ui, |app, ui| app.mine_form(ui));
     }
 
     pub fn game(&mut self, ui: &mut Ui) {

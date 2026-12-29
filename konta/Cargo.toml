@@ -1,6 +1,6 @@
 [package]
 name = "konta"
-version = "2.5.1"
+version = "2.6.0"
 edition = "2024"
 license = "MIT"
 description = "Kilka kont Minecraft 1.21.11 bez okna gry, z osobnym proxy i kopaniem rud"
@@ -26,6 +26,7 @@ ring = "0.17"
 aes = "0.8"
 rsa = { version = "0.9", features = ["getrandom"] }
 sysinfo = { version = "0.37", default-features = false, features = ["system"] }
+png = "0.18"
 eframe = { version = "0.38.1", default-features = false, features = ["glow", "x11", "default_fonts", "clipboard", "links"] }
 
 [target.'cfg(windows)'.dependencies]

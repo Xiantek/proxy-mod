@@ -12,6 +12,7 @@ pub mod captcha;
 pub mod history;
 pub mod items;
 pub mod physics;
+pub mod preview;
 pub mod shortcut;
 pub mod state;
 pub mod world;

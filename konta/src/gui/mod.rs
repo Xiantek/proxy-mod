@@ -1,6 +1,7 @@
 //! Okno programu.
 mod forms;
 mod pixels;
+mod screen;
 mod stats;
 mod theme;
 
@@ -104,6 +105,10 @@ pub struct App {
     say: String,
     /// Wpisywana nazwa wlasnego bloku.
     block: String,
+    /// Obrazy z kont i te, ktore maja wlasne okienko.
+    screens: std::collections::HashMap<String, screen::Shared>,
+    windows: Vec<String>,
+    gallery: Arc<konta::preview::Gallery>,
     toast: Option<(String, bool, Instant)>,
     ask: Option<Ask>,
     leaving: bool,
@@ -170,6 +175,9 @@ pub fn start(cc: &eframe::CreationContext, store: Arc<Store>, door: std::net::Tc
         login_stop: Arc::default(),
         say: String::new(),
         block: String::new(),
+        screens: Default::default(),
+        windows: Vec::new(),
+        gallery: Default::default(),
         toast: notice.map(|n| (n, true, Instant::now() + Duration::from_secs(12))),
         ask: None,
         leaving: false,
@@ -585,6 +593,26 @@ impl App {
         }
     }
 
+    fn screen(&mut self, id: &str) -> Option<screen::Shared> {
+        let nick = self.m.store.account(id)?.nick;
+        let handle = self.m.get(id)?;
+        let new = || screen::new(nick.clone(), handle, self.m.store.clone(), self.gallery.clone());
+        let s = self.screens.entry(id.to_owned()).or_insert_with(new).clone();
+        s.lock().unwrap().nick = nick;
+        Some(s)
+    }
+
+    /// Male okienka z obrazem. Znikaja razem z kontem.
+    fn small_windows(&mut self, ctx: &Context) {
+        for id in self.windows.clone() {
+            match self.screen(&id) {
+                Some(s) if !std::mem::take(&mut s.lock().unwrap().closed) => screen::window(ctx, &id, &s),
+                _ => self.windows.retain(|w| *w != id),
+            }
+        }
+        self.screens.retain(|id, _| self.m.get(id).is_some());
+    }
+
     fn live(&mut self, ui: &mut Ui, id: &str, cfg: &AccountCfg, v: &View) {
         let online = v.status == Status::Online;
         let or = |t: String| if online { t } else { "–".into() };
@@ -645,6 +673,16 @@ impl App {
                 });
             });
         });
+        if let Some(s) = self.screen(id) {
+            let width = (ui.available_width() * 0.42).clamp(250.0, 420.0);
+            Panel::right("obraz").exact_size(width).resizable(false).show_separator_line(false).frame(Frame::new().inner_margin(Margin { left: 10, ..Margin::ZERO })).show(ui, |ui| {
+                screen::show(ui, &s);
+                let open = self.windows.iter().any(|w| w == id);
+                if button(ui, if open { "Zamknij okienko" } else { "Otwórz w małym okienku" }, Look::Plain).clicked() {
+                    if open { self.windows.retain(|w| w != id) } else { self.windows.push(id.to_owned()) }
+                }
+            });
+        }
         Frame::new().fill(FIELD).corner_radius(12).inner_margin(14).show(ui, |ui| {
             Panel::bottom("pisanie").show_separator_line(false).frame(Frame::new()).show(ui, |ui| {
                 ui.add_space(8.0);
@@ -859,6 +897,7 @@ impl eframe::App for App {
             })),
         });
         let ctx = ui.ctx().clone();
+        self.small_windows(&ctx);
         self.dialogs(&ctx);
         self.show_toast(&ctx);
     }

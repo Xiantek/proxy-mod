@@ -91,6 +91,9 @@ swoją linię (naraz do 8 kont, wybierasz je kolorowymi kółkami w tabeli). To 
   rozwiązuje: kliknij **Otwórz w Minecrafcie** i przejdź ją, a po zamknięciu gry konto wróci do pracy.
 - Gdy serwer wyrzuci konto z powodu weryfikacji, konto nie próbuje w kółko. Przejdź ją sam w zwykłym Minecrafcie i dopiero
   wtedy kliknij **Uruchom**.
+- **Obraz z konta** jest w jego podglądzie i odświeża się co 10 sekund. **Otwórz w małym okienku** daje osobne okno na
+  wierzchu, także dla kilku kont naraz. Program rysuje go sam z danych serwera, więc nie widać stworków ani efektów gry.
+  Tekstury bierze z Twojego Minecrafta 1.21.11, a gdy go nie znajdzie, używa zwykłych kolorów.
 - **Kopiuj logi** w podglądzie konta kopiuje dziennik bez hasła i adresu proxy.
 - Program sam szuka nowej wersji: przy włączeniu i co godzinę. Pobraną uruchamia od razu, jeśli żadne konto nie działa,
   a w innym razie pokazuje przycisk **Uruchom nową wersję**. Można to wyłączyć w **Ustawieniach programu**.

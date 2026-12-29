@@ -96,6 +96,9 @@ pub struct Shared {
     pub lines: Mutex<VecDeque<Line>>,
     /// Adresy paczek zasobow tego konta.
     pub packs: Mutex<HashMap<u128, String>>,
+    /// Kiedy ktos ostatnio patrzyl na obraz z tego konta, i sam obraz.
+    pub watched: Mutex<Option<Instant>>,
+    pub scene: Mutex<Option<Arc<crate::preview::Scene>>>,
 }
 
 pub enum Cmd {
@@ -210,6 +213,7 @@ impl Account {
             }
             let mut core = self.core.borrow_mut();
             core.timers();
+            core.watch();
             core.publish();
         }
     }
@@ -1072,6 +1076,11 @@ impl Core {
     }
 
     // ---- zycie bez okna ----
+
+    /// Postac stoi w wczytanym swiecie, wiec jest co pokazac.
+    pub fn in_world(&self) -> bool {
+        self.status == Status::Online && self.placed && self.state.world.has(self.state.me.pos.x, self.state.me.pos.z)
+    }
 
     pub fn quiet(&self) -> bool {
         self.ready && self.local.is_none() && self.in_phase == Phase::Play && self.out_phase == Phase::Play

@@ -201,6 +201,18 @@ impl Core {
         self.find(|i| is_pickaxe(i) || self.cfg.dig.wants_item(items::name(i)).is_some(), 0..36).is_some()
     }
 
+    /// Postac stoi przy zapisanej skrzynce, czyli w bazie, a nie w kopalni.
+    fn in_base(&self) -> bool {
+        self.cfg.dig.chest.is_some_and(|c| gap(c, self.feet()) <= 16.0)
+    }
+
+    /// Po zamknieciu okna konto kopie tam, gdzie je zostawiono. Wyjatek to baza: stamtad wraca do swojej kopalni.
+    pub fn window_closed(&mut self) {
+        if !(self.in_base() && self.cfg.mine.as_ref().is_some_and(|m| m.home)) {
+            self.forget_mine();
+        }
+    }
+
     /// Czlowiek przestawil konto albo zmienil ustawienia: stare miejsce juz nie obowiazuje.
     pub fn forget_mine(&mut self) {
         (self.mine.trip, self.mine.asked) = (Trip::None, false);
@@ -216,7 +228,7 @@ impl Core {
         }
         // Na dysk trafia rzadko: wystarczy wiedziec, w ktorej okolicy jest kopalnia.
         let saved = self.store.account(&self.cfg.id).and_then(|a| a.mine);
-        let stale = saved.is_none_or(|s| s.world != now.world || s.way != now.way || s.start_y != now.start_y || gap(s.at, now.at) > 24.0);
+        let stale = saved.is_none_or(|s| s.world != now.world || s.way != now.way || s.home != now.home || s.start_y != now.start_y || gap(s.at, now.at) > 24.0);
         if stale {
             self.store.update(&self.cfg.id, |c| c.mine = Some(now.clone()));
         }
@@ -320,6 +332,20 @@ impl Core {
     }
 }
 
+/// `items`: pole, rodzaj i nazwa kazdej rzeczy w menu. Numer w nazwie jest pewniejszy niz kolejnosc.
+fn pick_home(items: &[(usize, &str, String)], number: usize) -> Option<usize> {
+    let real: Vec<_> = items.iter().filter(|(_, kind, _)| !kind.ends_with("glass_pane")).collect();
+    let first = |label: &str| label.split(|c: char| !c.is_ascii_digit()).find(|p| !p.is_empty()).and_then(|n| n.parse::<usize>().ok());
+    let named: Vec<usize> = real.iter().filter(|(_, _, l)| first(l) == Some(number)).map(|(s, _, _)| *s).collect();
+    if let [slot] = named[..] {
+        return Some(slot);
+    }
+    ["_wool", "_bed"].iter().find_map(|end| {
+        let homes: Vec<usize> = real.iter().filter(|(_, kind, _)| kind.ends_with(end)).map(|(s, _, _)| *s).collect();
+        homes.get(number.checked_sub(1)?).copied()
+    })
+}
+
 struct Miner {
     core: Rc<RefCell<Core>>,
     /// Kierunek tunelu: miejsce w SIDES.
@@ -369,6 +395,8 @@ struct Miner {
     turn_at: u64,
     rotate_at: u64,
     before: Option<[u32; KINDS]>,
+    /// Zapis kopalni na poczatku probuje raz.
+    save_tried: bool,
     repair_at: u64,
     repair_wait: u64,
     eat_at: u64,
@@ -440,6 +468,7 @@ impl Miner {
             turn_at: 0,
             rotate_at: 0,
             before: None,
+            save_tried: false,
             repair_at: 0,
             repair_wait: 100,
             eat_at: 0,
@@ -551,7 +580,7 @@ impl Miner {
                 wait(20).await;
                 continue;
             }
-            if self.come_back().await || self.full().await || self.eat().await || self.tools().await {
+            if self.come_back().await || self.save_mine().await || self.full().await || self.eat().await || self.tools().await {
                 self.anchor_at = self.clock();
                 continue;
             }
@@ -590,7 +619,8 @@ impl Miner {
             self.base = base;
             self.path.clear();
         }
-        let now = Mine { world, at: self.feet(), start_y: self.start_y, way: self.way };
+        let home = self.r().cfg.mine.as_ref().is_some_and(|m| m.home);
+        let now = Mine { world, at: self.feet(), start_y: self.start_y, way: self.way, home };
         let mut c = self.c();
         c.mine.height = Some(base);
         c.remember_mine(now);
@@ -631,14 +661,31 @@ impl Miner {
 
     /// Po smierci albo wejsciu na spawn konto nie moze zaczac kopac tam, gdzie stoi.
     async fn come_back(&mut self) -> bool {
-        if !self.r().away() {
+        let base = self.r().in_base();
+        if !self.r().away() && !base {
             self.away_wait = 200;
             return false;
         }
         self.c().stand();
         let command = self.cfg().home_command;
         if command.is_empty() {
-            self.trouble("Konto jest daleko od swojej kopalni. Otwórz je w Minecrafcie i wróć tam albo wpisz komendę powrotu w Kopaniu");
+            // Kopalnia zapisana na serwerze: tam wraca sam.
+            if self.r().cfg.mine.as_ref().is_some_and(|m| m.home) {
+                if self.clock() >= self.away_at {
+                    if self.go_home().await {
+                        self.arrived();
+                    }
+                    self.away_at = self.clock() + self.away_wait;
+                    self.away_wait = (self.away_wait * 2).min(2400);
+                }
+                wait(10).await;
+                return true;
+            }
+            self.trouble(if base {
+                "Konto stoi przy skrzynce w bazie. Otwórz je w Minecrafcie i ustaw w kopalni"
+            } else {
+                "Konto jest daleko od swojej kopalni. Otwórz je w Minecrafcie i wróć tam albo wpisz komendę powrotu w Kopaniu"
+            });
             wait(20).await;
             return true;
         }
@@ -650,7 +697,7 @@ impl Miner {
             // Komenda moze otworzyc menu z domami.
             if self.until(|c| c.state.window.as_ref().is_some_and(|w| w.filled) || !c.away(), 40).await && self.r().state.window.is_some() {
                 wait(4).await;
-                if let Some(slot) = self.home_slot() {
+                if let Some(slot) = self.home_slot(self.cfg().mine_home) {
                     self.c().click(slot, 0, 0);
                 }
                 wait(10).await;
@@ -659,6 +706,43 @@ impl Miner {
         }
         wait(10).await;
         true
+    }
+
+    /// Dom moze lezec dalej niz ostatnie miejsce kopania, bo tunel od tego czasu urosl.
+    fn arrived(&mut self) {
+        let (at, world) = (self.feet(), self.r().state.world_name().to_owned());
+        self.away_wait = 200;
+        let old = self.r().cfg.mine.clone();
+        if let Some(m) = old {
+            self.c().remember_mine(Mine { at, world, ..m });
+        }
+    }
+
+    /// Na poczatku kopania zapisuje kopalnie w domu na serwerze.
+    async fn save_mine(&mut self) -> bool {
+        let cfg = self.cfg();
+        let saved = self.r().cfg.mine.as_ref().is_some_and(|m| m.home);
+        if !cfg.save_home || saved || self.save_tried || !self.r().state.me.on_ground {
+            return false;
+        }
+        self.save_tried = true;
+        self.c().stand();
+        self.set_height();
+        self.note(format!("Zapisuje kopalnię w domu {} (/sethome)", cfg.mine_home));
+        wait(8).await;
+        if self.home_menu("/sethome", cfg.mine_home).await {
+            self.home_saved();
+        }
+        true
+    }
+
+    fn home_saved(&self) {
+        let number = self.cfg().mine_home;
+        let old = self.r().cfg.mine.clone();
+        if let Some(m) = old {
+            self.c().remember_mine(Mine { home: true, ..m });
+        }
+        self.log(format!("Kopalnia jest zapisana w domu {number}"));
     }
 
     // ---- kopanie jednego bloku ----
@@ -1628,14 +1712,13 @@ impl Miner {
         if w.bag.get(middle).is_some() { Some(middle) } else { (top.saturating_sub(9)..top).find(real).or(Some(middle)) }
     }
 
-    /// Ostatni dom w menu: welna najbardziej z prawej, potem cokolwiek, co nie jest tlem.
-    fn home_slot(&self) -> Option<usize> {
+    /// Dom o tym numerze w otwartym menu. Gdy nie wiadomo ktory, nie klika zadnego: /sethome nadpisalby zly dom.
+    fn home_slot(&self, number: u8) -> Option<usize> {
         let c = self.r();
         let w = c.state.window.as_ref().filter(|w| w.filled)?;
         let top = w.bag.slots.len().checked_sub(36)?;
-        let name = |s: usize| w.bag.get(s).map_or("", items::name);
-        let real = |s: &usize| !name(*s).is_empty() && !name(*s).ends_with("glass_pane");
-        (0..top).rev().find(|s| name(*s).ends_with("_wool")).or_else(|| (9.min(top)..top.min(18)).rev().find(real)).or_else(|| (0..top).rev().find(real))
+        let items: Vec<(usize, &str, String)> = (0..top).filter_map(|s| w.bag.get(s).map(|i| (s, items::name(i), items::label(i)))).collect();
+        pick_home(&items, number as usize)
     }
 
     // ---- skrzynka w bazie ----
@@ -1650,16 +1733,15 @@ impl Miner {
             trip = match trip {
                 Trip::None => break,
                 Trip::Start | Trip::Save => {
-                    self.note("Zapisuje miejsce w kopalni (/sethome)");
+                    let number = self.cfg().mine_home;
+                    self.note(format!("Zapisuje kopalnię w domu {number} (/sethome)"));
                     wait(8).await;
-                    if !self.home_menu("/sethome").await {
-                        self.log("Komenda /sethome nie otworzyła menu domów. Dla bezpieczeństwa konto zostaje w kopalni");
-                        Trip::None
-                    } else if trip == Trip::Save {
-                        self.log("Zapisano ostatni dom z menu /sethome");
+                    if !self.home_menu("/sethome", number).await {
+                        self.log("Kopalni nie udało się zapisać. Dla bezpieczeństwa konto w niej zostaje");
                         Trip::None
                     } else {
-                        Trip::ToBase
+                        self.home_saved();
+                        if trip == Trip::Save { Trip::None } else { Trip::ToBase }
                     }
                 }
                 Trip::ToBase => {
@@ -1679,7 +1761,9 @@ impl Miner {
                 Trip::ToMine if !self.r().away() => Trip::None,
                 Trip::Home | Trip::ToMine => {
                     self.c().mine.trip = Trip::ToMine;
-                    self.go_home().await;
+                    if self.go_home().await {
+                        self.arrived();
+                    }
                     Trip::None
                 }
             };
@@ -1693,22 +1777,34 @@ impl Miner {
         (self.anchor, self.anchor_at) = (self.r().state.me.pos, self.clock());
     }
 
-    /// Komenda otwiera menu domow, a konto klika ostatni.
-    async fn home_menu(&self, command: &str) -> bool {
+    /// Komenda otwiera menu domow, a konto klika ten o podanym numerze.
+    async fn home_menu(&self, command: &str, number: u8) -> bool {
+        let mut why = format!("Komenda {command} nie otworzyła menu domów");
         for _ in 0..2 {
             self.command(command).await;
             if self.window(9, 35).await {
-                let slot = self.home_slot();
+                let slot = self.home_slot(number);
                 if let Some(slot) = slot {
                     self.c().click(slot, 0, 0);
                     wait(8).await;
                     self.c().close_window();
                     return true;
                 }
+                why = format!("W menu {command} nie ma domu {number}. Jest w nim: {}", self.menu_names());
             }
             self.c().close_window();
         }
+        self.log(why);
         false
+    }
+
+    /// Nazwy z otwartego menu do dziennika.
+    fn menu_names(&self) -> String {
+        let c = self.r();
+        let Some(w) = &c.state.window else { return String::new() };
+        let top = w.bag.slots.len().saturating_sub(36);
+        let list: Vec<String> = (0..top).filter_map(|s| w.bag.get(s)).filter(|i| !items::name(i).ends_with("glass_pane")).map(|i| format!("{} ({})", items::title(i), items::name(i))).take(12).collect();
+        if list.is_empty() { "nic".into() } else { list.join(", ") }
     }
 
     async fn moved(&self, from: Vec3, ticks: u32) -> bool {
@@ -1716,11 +1812,15 @@ impl Miner {
     }
 
     async fn teleport(&self) -> bool {
-        let command = self.cfg().base_command;
+        let cfg = self.cfg();
         for _ in 0..2 {
             self.note("Teleportuje się do bazy");
             let from = self.r().state.me.pos;
-            self.command(&command).await;
+            if cfg.base_home == 0 {
+                self.command(&cfg.base_command).await;
+            } else if !self.home_menu("/home", cfg.base_home).await {
+                return false;
+            }
             if self.moved(from, 175).await {
                 return true;
             }
@@ -1728,17 +1828,20 @@ impl Miner {
         false
     }
 
-    async fn go_home(&self) {
-        self.note("Wraca do kopalni (/home)");
+    async fn go_home(&self) -> bool {
+        let number = self.cfg().mine_home;
+        self.note(format!("Wraca do kopalni, dom {number}"));
         for _ in 0..2 {
             wait(6).await;
             let from = self.r().state.me.pos;
-            if self.home_menu("/home").await && self.moved(from, 180).await {
+            if self.home_menu("/home", number).await && self.moved(from, 180).await {
                 wait(10).await;
-                return self.log("Konto wróciło do kopalni");
+                self.log("Konto wróciło do kopalni");
+                return true;
             }
         }
         self.log("Powrót przez /home się nie udał");
+        false
     }
 
     async fn deposit(&mut self) {
@@ -1761,7 +1864,7 @@ impl Miner {
             self.descend(shaft).await;
         }
         let Some(chest) = near_chest(self) else {
-            return self.log("Nie ma skrzynki w bazie. Ustaw ją w Kopaniu: „Skrzynka, na którą patrzy postać”");
+            return self.log("Nie ma skrzynki w bazie. Ustaw ją w Kopaniu: „Zaznacz skrzynkę, na którą patrzę”");
         };
         self.note("Idzie do skrzynki");
         if !self.stroll(chest).await {
@@ -1850,5 +1953,23 @@ impl Miner {
         }
         self.c().stand();
         far(self.r().eye(), mid(chest)) <= 4.4
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wybiera_dom_po_numerze() {
+        let menu = |l: &[(usize, &'static str, &str)]| l.iter().map(|(s, k, n)| (*s, *k, n.to_string())).collect::<Vec<_>>();
+        let pane = (0, "gray_stained_glass_pane", "5");
+        let plain = menu(&[pane, (11, "white_wool", "dom"), (12, "lime_wool", "dom"), (13, "red_wool", "dom"), (14, "white_wool", "dom"), (15, "white_wool", "dom"), (22, "barrier", "zamknij")]);
+        assert_eq!((pick_home(&plain, 3), pick_home(&plain, 5), pick_home(&plain, 6)), (Some(13), Some(15), None));
+        // Numer w nazwie wygrywa z kolejnoscia.
+        let named = menu(&[pane, (10, "red_bed", "dom #5 (kliknij 1 raz)"), (11, "white_bed", "dom #3")]);
+        assert_eq!((pick_home(&named, 3), pick_home(&named, 5), pick_home(&named, 4)), (Some(11), Some(10), None));
+        // Bez pewnosci nie klika niczego.
+        assert_eq!(pick_home(&menu(&[(4, "book", "pomoc"), (8, "barrier", "wyjdz")]), 1), None);
     }
 }

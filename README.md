@@ -68,12 +68,14 @@ Kopanie: daj kontu kilof (najlepiej z Wydajnością) i jedzenie do paska, ustaw 
 - **Na jakiej kratce (wysokość Y)**: najlepsza dla zaznaczonych rud, dowolna kliknięta na pasku albo ta, na której stoi
   postać. Na wybraną wysokość konto schodzi lub wchodzi po schodkach.
 - **Jedzenie i naprawa**: konto samo je i naprawia kilof komendą `/repair`.
-- **Pełny ekwipunek**: śmieci idą do `/sell` i `/kosz`, a zaznaczone rudy do skrzynki w bazie. Konto zapisuje miejsce
-  w ostatnim domu z menu `/sethome`, teleportuje się komendą do bazy i wraca przez `/home`.
+- **Pełny ekwipunek**: śmieci idą do `/sell` i `/kosz`, a zaznaczone rudy do skrzynki w bazie. Konto idzie
+  do domu numer 3 z menu `/home`, odkłada rudy i wraca do domu numer 5. Numery można zmienić, a zamiast domu użyć komendy.
+- **Powrót do kopalni**: na początku kopania konto zapisuje kopalnię w domu numer 5 (`/sethome`) i wraca tam także po śmierci.
+- **Skrzynka na rudy**: otwórz konto w Minecrafcie, wyceluj w skrzynkę i kliknij **Zaznacz skrzynkę, na którą patrzę**.
 - **Ochrona**: konto wychodzi z serwera, gdy zbliży się obcy gracz albo ma mało życia. Inne konta z programu się nie liczą.
 
-Konto omija lawę, wodę i przepaście, a przy granicy sektora i na cudzym terenie zawraca. Gdy po śmierci stoi daleko od
-kopalni, czeka na Ciebie albo używa komendy powrotu.
+Konto omija lawę, wodę i przepaście, a przy granicy sektora i na cudzym terenie zawraca. Gdy kopalni nie udało się
+zapisać, a konto stoi od niej daleko, czeka na Ciebie.
 
 Te same ustawienia dla wielu kont: w **Przeglądzie** zaznacz konta w tabeli i kliknij **Ustawienia kopania dla
 zaznaczonych**.

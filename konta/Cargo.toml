@@ -1,6 +1,6 @@
 [package]
 name = "konta"
-version = "2.5.0"
+version = "2.5.1"
 edition = "2024"
 license = "MIT"
 description = "Kilka kont Minecraft 1.21.11 bez okna gry, z osobnym proxy i kopaniem rud"

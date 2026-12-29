@@ -1353,7 +1353,7 @@ impl Core {
         if self.conn.is_none() {
             return;
         }
-        self.forget_mine();
+        self.window_closed();
         // Najpierw to, na co serwer czeka, potem puszczenie wszystkich przyciskow.
         for reply in std::mem::take(&mut self.owed) {
             self.reply(reply);

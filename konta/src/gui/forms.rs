@@ -380,30 +380,49 @@ impl App {
             });
         });
         let mut command = None;
+        section(ui, "Powrót do kopalni", |ui| {
+            switch(ui, &mut d.save_home, "Na początku kopania zapisz kopalnię (/sethome)");
+            field(ui, "Numer domu kopalni", "Ten dom będzie nadpisywany. Konto wraca do niego z bazy, a także po śmierci.", |ui| drop(ui.add(DragValue::new(&mut d.mine_home).range(1..=27).speed(0.05))));
+        });
         section(ui, "Pełny ekwipunek", |ui| {
             switch(ui, &mut d.sell, "Sprzedawaj śmieci i niezaznaczone rudy (/sell, potem /kosz)");
             switch(ui, &mut d.stash, "Zanoś rudy do skrzynki w bazie");
             when(ui, d.stash, |ui| {
-                let how = "Konto zapisuje miejsce w ostatnim domu z menu /sethome, teleportuje się do bazy, odkłada rudy i wraca przez /home. Ostatni dom zostanie nadpisany.";
-                ui.add(Label::new(dim(how)).wrap());
+                ui.add(Label::new(dim(format!("Konto zapisuje kopalnię w domu {}, idzie do skrzynki, odkłada rudy i wraca.", d.mine_home))).wrap());
                 field(ui, "Od ilu stosów rud", "", |ui| drop(ui.add(DragValue::new(&mut d.stash_stacks).range(1..=27).speed(0.1))));
-                field(ui, "Komenda do bazy", "", |ui| drop(input(ui, &mut d.base_command, "/p dom")));
-                let mut own = d.chest.is_some();
-                if switch(ui, &mut own, "Zawsze ta sama skrzynka").changed() {
-                    d.chest = own.then_some((0, 64, 0));
+                let mut by_home = d.base_home > 0;
+                field(ui, "Jak dojść do skrzynki", "", |ui| choice(ui, &mut by_home, &[(true, "Dom z menu /home"), (false, "Komenda")]));
+                if by_home != (d.base_home > 0) {
+                    d.base_home = if by_home { 3 } else { 0 };
                 }
-                if let Some(c) = &mut d.chest {
-                    ui.horizontal(|ui| {
-                        for (name, v) in [("x", &mut c.0), ("y", &mut c.1), ("z", &mut c.2)] {
-                            ui.label(RichText::new(name).color(DIM));
-                            ui.add(DragValue::new(v).speed(0.5));
-                        }
-                    });
+                if by_home {
+                    field(ui, "Numer domu przy skrzynce", "Zapisz go sam: stań przy skrzynce i użyj /sethome.", |ui| drop(ui.add(DragValue::new(&mut d.base_home).range(1..=27).speed(0.05))));
                 } else {
-                    ui.add(Label::new(dim("Teraz konto samo szuka skrzynki koło miejsca teleportu.")).wrap());
+                    field(ui, "Komenda do bazy", "", |ui| drop(input(ui, &mut d.base_command, "/p dom")));
                 }
-                if !many && button(ui, "Użyj skrzynki, na którą patrzy postać", Look::Plain).clicked() {
-                    command = Some((Cmd::PickChest, "Sprawdzam, na co patrzy postać. Wynik jest w Podglądzie"));
+                ui.add_space(4.0);
+                ui.label(bold("Skrzynka na rudy"));
+                match &mut d.chest {
+                    Some(c) => {
+                        ui.horizontal(|ui| {
+                            for (name, v) in [("x", &mut c.0), ("y", &mut c.1), ("z", &mut c.2)] {
+                                ui.label(RichText::new(name).color(DIM));
+                                ui.add(DragValue::new(v).speed(0.5));
+                            }
+                        });
+                        if button(ui, "Zapomnij skrzynkę", Look::Plain).clicked() {
+                            d.chest = None;
+                        }
+                    }
+                    None => drop(ui.add(Label::new(RichText::new("Nie zaznaczono. Konto samo szuka skrzynki koło domu.").color(AMBER)).wrap())),
+                }
+                if !many {
+                    for step in ["1.  Otwórz konto w Minecrafcie i idź do skrzynki.", "2.  Wyceluj w nią krzyżykiem z bliska i zostaw grę włączoną.", "3.  Wróć tutaj (Alt+Tab) i kliknij przycisk."] {
+                        ui.add(Label::new(dim(step)).wrap());
+                    }
+                    if button(ui, "Zaznacz skrzynkę, na którą patrzę", Look::Soft).clicked() {
+                        command = Some((Cmd::PickChest, "Sprawdzam skrzynkę. Gdy się uda, pojawią się tu jej współrzędne"));
+                    }
                 }
                 let mut shaft = d.shaft.is_some();
                 if switch(ui, &mut shaft, "Do skrzynki zjeżdża się szybem").changed() {
@@ -422,7 +441,7 @@ impl App {
                     ui.add_space(4.0);
                     ui.label("Wypróbuj:");
                     ui.horizontal_wrapped(|ui| {
-                        for (name, trip) in [("Odłóż i wróć", Trip::Start), ("Zapisz dom", Trip::Save), ("Wróć przez /home", Trip::Home)] {
+                        for (name, trip) in [("Odłóż i wróć", Trip::Start), ("Zapisz kopalnię", Trip::Save), ("Wróć do kopalni", Trip::Home)] {
                             if button(ui, name, Look::Plain).clicked() {
                                 command = Some((Cmd::Trip(trip), "Konto zaczyna. Przebieg widać w Podglądzie"));
                             }
@@ -443,7 +462,7 @@ impl App {
             switch(ui, &mut d.only_mining, "Pilnuj tylko wtedy, gdy konto kopie");
             ui.add(Label::new(dim("Po takim wyjściu konto nie wraca samo. Kliknij „Uruchom”, gdy będzie bezpiecznie.")).wrap());
             ui.add_space(6.0);
-            field(ui, "Komenda powrotu do kopalni", "Np. /home. Konto użyje jej, gdy po śmierci albo wejściu stoi daleko od kopalni. Puste pole: czeka na Ciebie.", |ui| drop(input(ui, &mut d.home_command, "/home")));
+            field(ui, "Własna komenda powrotu do kopalni", "Puste pole: konto wraca do domu kopalni z menu /home.", |ui| drop(input(ui, &mut d.home_command, "/home")));
         });
         if let Some((cmd, text)) = command {
             if self.draft != self.base {

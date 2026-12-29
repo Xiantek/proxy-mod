@@ -64,7 +64,13 @@ pub struct MineCfg {
     pub sell: bool,
     pub stash: bool,
     pub stash_stacks: usize,
+    /// Numer domu z menu /home, przy ktorym stoi skrzynka. 0: zamiast domu jest komenda.
+    pub base_home: u8,
     pub base_command: String,
+    /// Numer domu, w ktorym konto zapisuje kopalnie.
+    pub mine_home: u8,
+    /// Zapisuje kopalnie od razu po wlaczeniu kopania, a nie dopiero przed kursem do bazy.
+    pub save_home: bool,
     pub chest: Option<Spot>,
     /// Szyb, ktorym w bazie zjezdza sie do skrzynki: x i z.
     pub shaft: Option<(i32, i32)>,
@@ -102,7 +108,10 @@ impl Default for MineCfg {
             sell: true,
             stash: true,
             stash_stacks: 8,
+            base_home: 3,
             base_command: "/p dom".into(),
+            mine_home: 5,
+            save_home: true,
             chest: None,
             shaft: None,
             leave_full: true,
@@ -129,6 +138,12 @@ impl MineCfg {
         self.hunger = self.hunger.clamp(2, 19);
         self.repair_left = self.repair_left.clamp(5, 300);
         self.stash_stacks = self.stash_stacks.clamp(1, 27);
+        self.base_home = self.base_home.min(27);
+        self.mine_home = self.mine_home.clamp(1, 27);
+        // Zapis kopalni nie moze nadpisac domu przy skrzynce.
+        if self.mine_home == self.base_home {
+            self.mine_home = if self.base_home == 5 { 4 } else { 5 };
+        }
         self.player_radius = self.player_radius.clamp(10, 128);
         self.hearts = if self.hearts.is_finite() { ((self.hearts * 2.0).round() / 2.0).clamp(1.0, 10.0) } else { 4.0 };
         for (c, empty) in [(&mut self.repair_command, "/repair"), (&mut self.base_command, "/p dom"), (&mut self.home_command, "")] {
@@ -157,6 +172,9 @@ pub struct Mine {
     /// Wysokosc, na ktorej zaczelo.
     pub start_y: i32,
     pub way: usize,
+    /// Kopalnia jest zapisana w domu na serwerze.
+    #[serde(default)]
+    pub home: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

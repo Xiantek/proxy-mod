@@ -1670,7 +1670,9 @@ public final class AutoMinerEngine {
             ItemStack currentFood = eatHand == Hand.OFF_HAND
                ? player.getOffHandStack()
                : (foodSlot >= 0 && foodSlot < 9 ? player.getInventory().getStack(foodSlot) : ItemStack.EMPTY);
-            if (foodLevel < 20 && isEdibleFood(currentFood) && eatTicks <= 120) {
+            // Przy 18 życie już się odnawia, a kolejny kęs dla dwóch punktów to stracone półtorej sekundy.
+            int enough = config.eatHungerThreshold >= 18 ? 20 : 18;
+            if (foodLevel < enough && isEdibleFood(currentFood) && eatTicks <= 120) {
                state = State.EATING;
                detail = foodLevel + "/20";
                releaseMoveAndAttack(client);

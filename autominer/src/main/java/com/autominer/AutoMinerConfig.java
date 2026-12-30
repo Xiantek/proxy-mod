@@ -28,7 +28,7 @@ public class AutoMinerConfig {
    public boolean collectOreDrops = true;
    public boolean mineInEsc = true;
    public boolean autoEat = true;
-   public int eatHungerThreshold = 14;
+   public int eatHungerThreshold = 12;
    public boolean autoRepair = true;
    public int repairDurabilityThreshold = 50;
    public boolean autoSellJunk = true;
@@ -56,10 +56,53 @@ public class AutoMinerConfig {
    public float minHealthHearts = 4.0F;
    public boolean safetyOnlyWhileMining = true;
    public boolean showHud = true;
+   /** Czy wbudowane najlepsze ustawienia były już raz włączone. null: plik sprzed tej wersji. */
+   public Integer bestApplied;
    public Set<String> selectedOres = defaultOreIds();
    public Set<String> customBlocks = new LinkedHashSet<>();
    private transient EnumSet<OreType> cachedOreSet;
    private transient Set<Block> cachedCustomBlocks;
+
+   /**
+    * Ustawienia, z którymi bot kopie najwięcej. Nie zmienia tego, co zależy od gracza: rud, domów, skrzynki
+    * i zasad wychodzenia z serwera. Wysokość dobiera tylko przy jednej rudzie, bo wtedy jest jedna najlepsza.
+    */
+   void applyBest() {
+      this.bestApplied = 1;
+      this.autoRange = true;
+      this.collectOreDrops = true;
+      this.autoSprint = true;
+      this.mineInEsc = true;
+      this.autoEat = true;
+      this.eatHungerThreshold = 12;
+      this.autoRepair = true;
+      this.repairDurabilityThreshold = 50;
+      this.autoSellJunk = true;
+      this.mobGuard = true;
+      this.avoidAllHazards = true;
+      if (this.hasOneOre()) {
+         this.yMode = AutoMinerConfig.YMode.AUTO_ORE;
+      }
+   }
+
+   boolean isBest() {
+      return this.autoRange
+         && this.collectOreDrops
+         && this.autoSprint
+         && this.mineInEsc
+         && this.autoEat
+         && this.eatHungerThreshold == 12
+         && this.autoRepair
+         && this.repairDurabilityThreshold == 50
+         && this.autoSellJunk
+         && this.mobGuard
+         && this.avoidAllHazards
+         && (!this.hasOneOre() || this.yMode == AutoMinerConfig.YMode.AUTO_ORE);
+   }
+
+   private boolean hasOneOre() {
+      return this.selectedOres != null && this.selectedOres.size() == 1 && (this.customBlocks == null || this.customBlocks.isEmpty());
+   }
 
    private static Set<String> defaultOreIds() {
       Set<String> set = new LinkedHashSet<>();
@@ -78,6 +121,11 @@ public class AutoMinerConfig {
          try {
             AutoMinerConfig cfg = GSON.fromJson(Files.readString(CONFIG_PATH), AutoMinerConfig.class);
             if (cfg != null) {
+               if (cfg.bestApplied == null) {
+                  cfg.applyBest();
+                  cfg.save();
+               }
+
                cfg.sanitize();
                return cfg;
             }
@@ -86,6 +134,7 @@ public class AutoMinerConfig {
       }
 
       AutoMinerConfig cfg = new AutoMinerConfig();
+      cfg.applyBest();
       cfg.sanitize();
       cfg.save();
       return cfg;

@@ -613,6 +613,18 @@ public class AutoMinerScreen extends Screen {
    // ---- Praca, Ochrona ----
 
    private void work(DrawContext ctx) {
+      boolean best = this.cfg.isBest();
+      this.row(ctx, "Najlepsze ustawienia pod urobek", "Rud, domów i zasad wychodzenia nie zmienia", true, null, (c, edge, y) -> {
+         if (best) {
+            Ui.right(c, "ustawione", Ui.Font.PIXEL, edge, y + 8, Ui.TORCH);
+         } else {
+            this.button(c, edge, y + 3, 0, 18, "Ustaw", Look.MAIN, () -> {
+               this.change(this.cfg::applyBest);
+               this.toast("Włączono najlepsze ustawienia");
+            });
+         }
+      });
+      this.cy += 5;
       this.row(ctx, "Jedz automatycznie", "Od tylu udek. Jedzenie trzymaj na pasku", this.cfg.autoEat, v -> this.cfg.autoEat = v, this.pips("hud/food_full", "hud/food_half", "hud/food_empty", this.cfg.eatHungerThreshold, 2, 19, v -> this.cfg.eatHungerThreshold = v));
       this.row(ctx, "Naprawiaj kilof komendą /repair", "Gdy zostanie mu tyle wytrzymałości", this.cfg.autoRepair, v -> this.cfg.autoRepair = v, this.slider(this.cfg.repairDurabilityThreshold, 5, 300, "", v -> this.cfg.repairDurabilityThreshold = v));
       this.row(ctx, "Sprzedawaj śmieci", "Najpierw /sell, a reszta do /kosz", this.cfg.autoSellJunk, v -> this.cfg.autoSellJunk = v, null);

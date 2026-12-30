@@ -94,6 +94,10 @@ public class AutoMinerScreen extends Screen {
    @Override
    protected void init() {
       this.cfg = AutoMinerClient.getConfig();
+      if (this.client != null && this.client.player != null) {
+         Pickaxe.update(this.client.player, -100L);
+      }
+
       this.panelW = Math.min(500, this.width - 12);
       this.panelH = Math.min(292, this.height - 10);
       this.left = (this.width - this.panelW) / 2;
@@ -420,7 +424,12 @@ public class AutoMinerScreen extends Screen {
          case CUSTOM -> "Możesz też przeciągnąć tunel na przekroju z lewej.";
          case START_Y -> "Tunel pójdzie tam, gdzie staniesz przy starcie.";
       });
-      this.row(ctx, "Zasięg szukania rud", "Z tylu bloków bot skręca do rudy", true, null, this.slider(this.cfg.oreScanRadius, 1, 8, " bl.", v -> this.cfg.oreScanRadius = v));
+      int level = Pickaxe.level();
+      this.row(ctx, "Dopasuj kopanie do kilofa", level > 0 ? "Efficiency " + level + ": " + Pickaxe.describe() : "Kilof trzymaj na pasku", this.cfg.autoRange, v -> this.cfg.autoRange = v, (c, edge, y) -> Ui.right(c, "zasięg " + Pickaxe.range(this.cfg) + " bl.", Ui.Font.PIXEL, edge, y + 8, Ui.BONE));
+      if (!this.cfg.autoRange) {
+         this.row(ctx, "Zasięg szukania rud", "Z tylu bloków bot skręca do rudy", true, null, this.slider(this.cfg.oreScanRadius, 1, 8, " bl.", v -> this.cfg.oreScanRadius = v));
+      }
+
       this.cy += 7;
       this.heading(ctx, "Inne bloki");
       if (this.showFound) {

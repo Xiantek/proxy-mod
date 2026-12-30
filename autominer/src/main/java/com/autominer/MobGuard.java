@@ -399,54 +399,69 @@ final class MobGuard {
       Vec3d eye = player.getEyePos();
       Vec3d line = foe.getEyePos().subtract(eye);
       Vec3d dir = line.normalize();
-      Vec3d look = player.getRotationVec(1.0F);
-      Vec3d bestPoint = null;
-      BlockPos bestWall = null;
-      Direction bestSide = null;
+      BlockPos cell = null;
       double bestScore = -Double.MAX_VALUE;
-
       for (double t = 0.6; t < Math.min(line.length() - 0.5, 3.4); t += 0.2) {
-         BlockPos cell = BlockPos.ofFloored(eye.add(dir.multiply(t)));
-         Box box = new Box(cell);
-         if (!world.getBlockState(cell).isReplaceable()
-            || box.intersects(player.getBoundingBox())
-            || !world.getOtherEntities(player, box, e -> e instanceof LivingEntity || e instanceof TntEntity).isEmpty()) {
-            continue;
-         }
-
-         if (foe instanceof MobEntity && !(foe instanceof CreeperEntity) && !isTunnel(world, cell)) {
-            continue;
-         }
-
-         for (Direction d : Direction.values()) {
-            BlockPos wall = cell.offset(d);
-            Direction side = d.getOpposite();
-            Vec3d point = Vec3d.ofCenter(cell).add(d.getOffsetX() * 0.5, d.getOffsetY() * 0.5, d.getOffsetZ() * 0.5);
-            if (eye.distanceTo(point) > 4.3 || !world.getBlockState(wall).isSideSolidFullSquare(world, wall, side)) {
-               continue;
-            }
-
-            BlockHitResult seen = ray(world, player, eye, point.add(d.getOffsetX() * 0.05, d.getOffsetY() * 0.05, d.getOffsetZ() * 0.05));
-            if (seen.getType() == HitResult.Type.BLOCK && seen.getBlockPos().equals(wall) && seen.getSide() == side) {
-               double score = look.dotProduct(point.subtract(eye).normalize()) - t * 0.15;
-               if (score > bestScore) {
-                  bestScore = score;
-                  bestPoint = point;
-                  bestWall = wall;
-                  bestSide = side;
-               }
+         BlockPos c = BlockPos.ofFloored(eye.add(dir.multiply(t)));
+         boolean tunnel = foe instanceof CreeperEntity || foe instanceof TntEntity || isTunnel(world, c);
+         BlockHitResult wall = tunnel && isFree(world, player, c) ? findWall(world, player, c) : null;
+         if (wall != null) {
+            // Liczy się czas: najlepsza jest ściana, do której kamera ma najbliżej.
+            double score = player.getRotationVec(1.0F).dotProduct(wall.getPos().subtract(eye).normalize()) - t * 0.15;
+            if (score > bestScore) {
+               bestScore = score;
+               cell = c;
             }
          }
       }
 
-      if (bestPoint == null || !holdBlocks(client, player)) {
+      return cell != null && fill(client, player, world, cell, tick);
+   }
+
+   private static boolean isFree(ClientWorld world, ClientPlayerEntity player, BlockPos cell) {
+      Box box = new Box(cell);
+      return world.getBlockState(cell).isReplaceable()
+         && !box.intersects(player.getBoundingBox())
+         && world.getOtherEntities(player, box, e -> e instanceof LivingEntity || e instanceof TntEntity).isEmpty();
+   }
+
+   /** Ściana, do której da się przyłożyć blok w tej kratce. Wybiera tę, do której kamera ma najbliżej. */
+   private static BlockHitResult findWall(ClientWorld world, ClientPlayerEntity player, BlockPos cell) {
+      Vec3d eye = player.getEyePos();
+      Vec3d look = player.getRotationVec(1.0F);
+      BlockHitResult best = null;
+      double bestDot = -2.0;
+      for (Direction d : Direction.values()) {
+         BlockPos wall = cell.offset(d);
+         Direction side = d.getOpposite();
+         Vec3d point = Vec3d.ofCenter(cell).add(d.getOffsetX() * 0.5, d.getOffsetY() * 0.5, d.getOffsetZ() * 0.5);
+         if (eye.distanceTo(point) > 4.3 || !world.getBlockState(wall).isSideSolidFullSquare(world, wall, side)) {
+            continue;
+         }
+
+         BlockHitResult seen = ray(world, player, eye, point.add(d.getOffsetX() * 0.05, d.getOffsetY() * 0.05, d.getOffsetZ() * 0.05));
+         double dot = look.dotProduct(point.subtract(eye).normalize());
+         if (seen.getType() == HitResult.Type.BLOCK && seen.getBlockPos().equals(wall) && seen.getSide() == side && dot > bestDot) {
+            bestDot = dot;
+            best = new BlockHitResult(point, side, wall, false);
+         }
+      }
+
+      return best;
+   }
+
+   /** Stawia blok w tej kratce. true: celuje albo właśnie postawił. false: nie da się. */
+   static boolean fill(MinecraftClient client, ClientPlayerEntity player, ClientWorld world, BlockPos cell, long tick) {
+      BlockHitResult wall = isFree(world, player, cell) ? findWall(world, player, cell) : null;
+      if (wall == null || !holdBlocks(client, player)) {
          return false;
       }
 
+      Vec3d eye = player.getEyePos();
       AutoMinerEngine.releaseMovementKeys(client);
-      AutoMinerEngine.aimToward(player, bestPoint, 32.0F, 1000.0F);
-      BlockHitResult aimed = ray(world, player, eye, eye.add(look.multiply(4.4)));
-      if (tick >= nextPlaceTick && aimed.getType() == HitResult.Type.BLOCK && aimed.getBlockPos().equals(bestWall) && aimed.getSide() == bestSide) {
+      AutoMinerEngine.aimToward(player, wall.getPos(), 32.0F, 1000.0F);
+      BlockHitResult aimed = ray(world, player, eye, eye.add(player.getRotationVec(1.0F).multiply(4.4)));
+      if (tick >= nextPlaceTick && aimed.getType() == HitResult.Type.BLOCK && aimed.getBlockPos().equals(wall.getBlockPos()) && aimed.getSide() == wall.getSide()) {
          client.interactionManager.interactBlock(player, Hand.MAIN_HAND, aimed);
          player.swingHand(Hand.MAIN_HAND);
          nextPlaceTick = tick + 5L;
@@ -464,12 +479,26 @@ final class MobGuard {
       return world.getBlockState(pos).isFullCube(world, pos);
    }
 
-   private static BlockHitResult ray(ClientWorld world, ClientPlayerEntity player, Vec3d from, Vec3d to) {
+   static BlockHitResult ray(ClientWorld world, ClientPlayerEntity player, Vec3d from, Vec3d to) {
       return world.raycast(new RaycastContext(from, to, RaycastContext.ShapeType.OUTLINE, RaycastContext.FluidHandling.NONE, player));
    }
 
+   static boolean isFiller(ItemStack stack) {
+      return FILLER.contains(stack.getItem());
+   }
+
+   static int countBlocks(ClientPlayerEntity player) {
+      int count = 0;
+      for (int i = 0; i < 36; i++) {
+         ItemStack st = player.getInventory().getStack(i);
+         count += FILLER.contains(st.getItem()) ? st.getCount() : 0;
+      }
+
+      return count;
+   }
+
    /** Bierze do ręki zwykły kamień lub ziemię, w razie potrzeby z plecaka. */
-   private static boolean holdBlocks(MinecraftClient client, ClientPlayerEntity player) {
+   static boolean holdBlocks(MinecraftClient client, ClientPlayerEntity player) {
       for (int i = 0; i < 36; i++) {
          ItemStack st = player.getInventory().getStack(i);
          if (!FILLER.contains(st.getItem())) {

@@ -76,7 +76,7 @@ public class AutoMinerClient implements ClientModInitializer {
          client.setScreen(new AutoMinerScreen());
       }
 
-      AutoMinerEngine.tick(client);
+      AutoMinerEngine.safeTick(client);
       if (AutoMinerEngine.isRunning()) {
          Stats.tick(AutoMinerEngine.getSessionDurationMs(), AutoMinerEngine.getTotalOreItemsCollected(null));
       }

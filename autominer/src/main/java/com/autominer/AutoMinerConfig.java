@@ -19,6 +19,8 @@ public class AutoMinerConfig {
    private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
    private static final Path CONFIG_PATH = FabricLoader.getInstance().getConfigDir().resolve("autominer.json");
    public int oreScanRadius = 5;
+   /** Zasięg dobiera się sam do Efficiency kilofa. */
+   public boolean autoRange = true;
    public AutoMinerConfig.YMode yMode = AutoMinerConfig.YMode.AUTO_ORE;
    public int customTargetY = -54;
    public boolean avoidAllHazards = true;

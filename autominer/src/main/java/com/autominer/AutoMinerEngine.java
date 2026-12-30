@@ -254,12 +254,18 @@ public final class AutoMinerEngine {
    private static Vec3d calmAimPoint = null;
    private static float moveYaw = 0.0F;
    private static BlockPos lastMinedOre = null;
+   private static BlockPos lastScan = null;
+   /** Wyniki sprawdzania bloków z tego ticku. Planowanie pyta o ten sam blok dziesiątki razy. */
+   private static final it.unimi.dsi.fastutil.longs.Long2ByteOpenHashMap STAND = new it.unimi.dsi.fastutil.longs.Long2ByteOpenHashMap();
+   private static final it.unimi.dsi.fastutil.longs.Long2ByteOpenHashMap BREAK = new it.unimi.dsi.fastutil.longs.Long2ByteOpenHashMap();
    private static final Map<BlockPos, Integer> oreFails = new HashMap<>();
    private static final Map<BlockPos, Long> oreMemory = new HashMap<>();
    /** Następny blok po tym, który bot właśnie kopie. Kamera zaczyna do niego jechać wcześniej. */
    private static BlockPos leadFor = null;
    private static BlockPos leadTo = null;
    private static long lastBreakTick = -100L;
+   private static BlockPos clickedPos = null;
+   private static long clickedTick = -100L;
    private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger("AutoMiner");
    private static int failures = 0;
    private static long lastFailureTick = -10000L;
@@ -1055,8 +1061,21 @@ public final class AutoMinerEngine {
       }
    }
 
+   private static boolean guardAgainstMobs(MinecraftClient client, ClientPlayerEntity player, ClientWorld world, AutoMinerConfig config) {
+      boolean busy = MobGuard.handle(client, player, world, config, tickCounter);
+      // Obrona ustala, za którymi ścianami stoi creeper, więc wcześniejsze sprawdzenia są nieaktualne.
+      forgetChecks();
+      return busy;
+   }
+
+   private static void forgetChecks() {
+      STAND.clear();
+      BREAK.clear();
+   }
+
    public static void tick(MinecraftClient client) {
       tickCounter++;
+      forgetChecks();
       ClientPlayerEntity player = client.player;
       ClientWorld world = client.world;
       if (player != null && world != null && client.interactionManager != null) {
@@ -1079,7 +1098,7 @@ public final class AutoMinerEngine {
 
                try {
                   // W bazie i na spawnie bot tylko idzie do celu. W kopalni najpierw broni się przed mobami.
-                  if (running && !stashInBase && MobGuard.handle(client, player, world, config, tickCounter)) {
+                  if (running && !stashInBase && guardAgainstMobs(client, player, world, config)) {
                      anchorX = Double.NaN;
                      anchorTick = tickCounter;
                      return;
@@ -1147,6 +1166,7 @@ public final class AutoMinerEngine {
                      } else {
                         if ((tickCounter & 15L) == 0L) {
                            canPlug = MobGuard.countBlocks(player) >= 6;
+                           forgetChecks();
                         }
 
                         if (plugLeak(client, player, world)) {
@@ -3248,7 +3268,7 @@ public final class AutoMinerEngine {
       } else {
          aimAngles(player.getYaw(), 90.0F, 34.0F, 860.0F);
          if (toolSwitchPauseTicks <= 0 && !(player.getPitch() < 86.0F)) {
-            if ((client.currentScreen == null ? client.crosshairTarget : player.raycast(4.5, 1.0F, false)) instanceof BlockHitResult bhr
+            if (aimedAt(client, player) instanceof BlockHitResult bhr
                && bhr.getType() == Type.BLOCK) {
                BlockPos hitPos = bhr.getBlockPos();
                BlockState hitState = world.getBlockState(hitPos);
@@ -3560,9 +3580,13 @@ public final class AutoMinerEngine {
 
       BlockPos center = player.getBlockPos();
       int r = Pickaxe.range(config);
+      int high = Math.min(r, 7);
       List<BlockPos> newlyFound = null;
+      // Duży obszar przegląda się po każdym kroku, a w miejscu co kilka ticków.
+      boolean look = !center.equals(lastScan) || (tickCounter & 3L) == 0L;
+      lastScan = center.toImmutable();
 
-      for (int dy = -r; dy <= r; dy++) {
+      for (int dy = look ? -high : 1; dy <= (look ? high : 0); dy++) {
          for (int dx = -r; dx <= r; dx++) {
             for (int dz = -r; dz <= r; dz++) {
                BlockPos pos = center.add(dx, dy, dz);
@@ -3636,10 +3660,10 @@ public final class AutoMinerEngine {
          || !config.isTargetOreBlock(world.getBlockState(activeOreTarget).getBlock())
          || !isSafeToBreak(world, activeOreTarget, config)) {
          activeOreTarget = pickBestOreTarget(world, player, eye, null);
-         nextOreCheckTick = tickCounter + 10L;
+         nextOreCheckTick = tickCounter + 16L;
       } else if (tickCounter >= nextOreCheckTick) {
          // Po drodze mogła się odsłonić bliższa ruda.
-         nextOreCheckTick = tickCounter + 10L;
+         nextOreCheckTick = tickCounter + 16L;
          BlockPos closer = pickBestOreTarget(world, player, eye, activeOreTarget);
          if (closer != null && !closer.equals(activeOreTarget)) {
             activeOreTarget = closer;
@@ -3664,7 +3688,7 @@ public final class AutoMinerEngine {
          if (!closeEnough && reach) {
             VisibleAim open = findVisibleAimPoint(world, player, eye, targetOre);
             releaseMovementKeys(client);
-            if (path.isEmpty() || !isPathValidForTarget(world, feet, path, targetOre, config)) {
+            if ((tickCounter & 7L) == 0L && (path.isEmpty() || !isPathValidForTarget(world, feet, path, targetOre, config))) {
                List<BlockPos> closer = findSafePathToOre(world, feet, targetOre, config, true);
                path.clear();
                if (closer != null) {
@@ -4689,6 +4713,7 @@ public final class AutoMinerEngine {
             tempBlocked.clear();
             if (waterEscapeTicks == 0) {
                waterEscapeTicks = 80;
+               forgetChecks();
 
                for (Direction d : candidates) {
                   if (d != borderBlockedDir || !activeSectorBar) {
@@ -5218,7 +5243,7 @@ public final class AutoMinerEngine {
       BlockPos steadyRayPos = null;
       if (toMine != null
          && !steadyTunnelFallback
-         && (client.currentScreen == null ? client.crosshairTarget : player.raycast(4.5, 1.0F, false)) instanceof BlockHitResult bhr
+         && aimedAt(client, player) instanceof BlockHitResult bhr
          && bhr.getType() == Type.BLOCK) {
          BlockPos hp = bhr.getBlockPos();
          BlockState hs = world.getBlockState(hp);
@@ -5748,7 +5773,7 @@ public final class AutoMinerEngine {
    ) {
       BlockHitResult steadyHit = null;
       if (steadyAim) {
-         if (!((client.currentScreen == null ? client.crosshairTarget : player.raycast(4.5, 1.0F, false)) instanceof BlockHitResult bhr)
+         if (!(aimedAt(client, player) instanceof BlockHitResult bhr)
             || bhr.getType() != Type.BLOCK) {
             client.options.attackKey.setPressed(false);
             if (client.currentScreen != null && client.interactionManager != null && client.interactionManager.isBreakingBlock()) {
@@ -5851,7 +5876,7 @@ public final class AutoMinerEngine {
                if (steadyHit != null) {
                   bhr = steadyHit;
                } else {
-                  if (!((client.currentScreen == null ? client.crosshairTarget : player.raycast(4.5, 1.0F, false)) instanceof BlockHitResult hit)
+                  if (!(aimedAt(client, player) instanceof BlockHitResult hit)
                      || hit.getType() != Type.BLOCK) {
                      client.options.attackKey.setPressed(false);
                      if (aimError(player) < 5.0F) {
@@ -5908,8 +5933,11 @@ public final class AutoMinerEngine {
                      miningOreType = hitIsOre ? OreType.fromBlock(hitState.getBlock()) : null;
                      miningWasFalling = hitState.getBlock() instanceof FallingBlock;
                      miningWasOutlineSoft = hitOutlineSoft;
+                     clickNext(client, bhr);
                      if (client.currentScreen == null && client.mouse.isCursorLocked()) {
-                        client.options.attackKey.setPressed(true);
+                        // Kliknięcie w pustkę blokuje kopanie na pół sekundy, chyba że puści się przycisk.
+                        boolean missed = tickCounter == clickedTick + 1L && client.interactionManager != null && !client.interactionManager.isBreakingBlock();
+                        client.options.attackKey.setPressed(!missed);
                      } else if (client.interactionManager != null) {
                         client.options.attackKey.setPressed(false);
                         if (client.interactionManager.updateBlockBreakingProgress(hitPos, bhr.getSide())) {
@@ -6038,6 +6066,8 @@ public final class AutoMinerEngine {
          lastBreakTick = tickCounter;
       }
 
+      clickedPos = null;
+
       antiXrayWatch.put(immutable, tickCounter + 22L);
       tempBlocked.keySet().removeIf(p -> p.getSquaredDistance(immutable) <= 12.0);
       if (attempts <= 1) {
@@ -6138,7 +6168,7 @@ public final class AutoMinerEngine {
          if (e.getValue() < tickCounter || !config.isTargetOreBlock(world.getBlockState(ore).getBlock())) {
             it.remove();
          } else if (veinQueue.size() < 96
-            && ore.getSquaredDistance(from) <= (Pickaxe.level() >= 6 ? 400.0 : 144.0)
+            && ore.getSquaredDistance(from) <= Math.pow(Pickaxe.range(config) + 5.0, 2.0)
             && !veinQueue.contains(ore)
             && !isTempBlocked(ore)
             && isSafeToBreak(world, ore, config)) {
@@ -6229,8 +6259,8 @@ public final class AutoMinerEngine {
       AutoMinerConfig config = AutoMinerClient.getConfig();
       Map<BlockPos, Double> costs = new HashMap<>();
       int anchor = Math.abs(start.getY() - baseY) <= 4 ? baseY : start.getY();
-      int minY = Math.min(anchor - 3, start.getY());
-      int maxY = Math.max(anchor + 4, start.getY());
+      int minY = Math.min(anchor - 5, start.getY());
+      int maxY = Math.max(anchor + 6, start.getY());
       PriorityQueue<AStarNode> open = new PriorityQueue<>(Comparator.comparingDouble(AStarNode::f));
       Map<BlockPos, Double> gScore = new HashMap<>();
       open.add(new AStarNode(start, 0.0, 0.0));
@@ -6238,7 +6268,7 @@ public final class AutoMinerEngine {
       double bestCost = Double.MAX_VALUE;
       int visited = 0;
 
-      while (!open.isEmpty() && visited < 700) {
+      while (!open.isEmpty() && visited < 1200) {
          AStarNode node = open.poll();
          BlockPos cur = node.pos;
          if (node.g > gScore.getOrDefault(cur, Double.MAX_VALUE) + 1.0E-6) {
@@ -6246,7 +6276,7 @@ public final class AutoMinerEngine {
          }
 
          // Zapas 4: potrzebny jest też koszt obecnego celu, a nie tylko najbliższej rudy.
-         if (node.g > bestCost + 4.0 || node.g >= 34.0) {
+         if (node.g > bestCost + 4.0 || node.g >= 60.0) {
             break;
          }
 
@@ -6365,8 +6395,8 @@ public final class AutoMinerEngine {
    private static List<BlockPos> findSafePathToOre(World world, BlockPos start, BlockPos orePos, AutoMinerConfig config, boolean requireClose) {
       int anchorY = Math.abs(start.getY() - baseY) <= 4 ? baseY : start.getY();
       int targetY = orePos.getY() >= anchorY + 3
-         ? Math.min(orePos.getY() - 1, anchorY + 4)
-         : (orePos.getY() <= anchorY - 2 ? Math.max(orePos.getY(), anchorY - 3) : anchorY);
+         ? Math.min(orePos.getY() - 1, anchorY + 6)
+         : (orePos.getY() <= anchorY - 2 ? Math.max(orePos.getY(), anchorY - 5) : anchorY);
       int minY = Math.min(Math.min(anchorY, targetY), start.getY());
       int maxY = Math.max(Math.max(anchorY, targetY), start.getY());
       PriorityQueue<AStarNode> open = new PriorityQueue<>(Comparator.comparingDouble(AStarNode::f));
@@ -6381,7 +6411,7 @@ public final class AutoMinerEngine {
       double maxHorizSq = requireClose ? 3.0625 : 13.690000000000001;
       int visited = 0;
 
-      while (!open.isEmpty() && visited < 700) {
+      while (!open.isEmpty() && visited < 1200) {
          AStarNode node = open.poll();
          BlockPos cur = node.pos;
          if (!(node.g > gScore.getOrDefault(cur, Double.MAX_VALUE) + 1.0E-6)) {
@@ -6406,7 +6436,7 @@ public final class AutoMinerEngine {
                }
             }
 
-            if (!(node.g >= 34.0)) {
+            if (!(node.g >= 60.0)) {
                int prefDy = Integer.compare(targetY, cur.getY());
                int[] dyOrder = minY == maxY
                   ? new int[]{0}
@@ -6421,7 +6451,7 @@ public final class AutoMinerEngine {
                         if (tentativeG < gScore.getOrDefault(next, Double.MAX_VALUE)) {
                            gScore.put(next, tentativeG);
                            parent.put(next, cur);
-                           open.add(new AStarNode(next, tentativeG, tentativeG + oreHeuristic(next, orePos, targetY)));
+                           open.add(new AStarNode(next, tentativeG, tentativeG + oreHeuristic(next, orePos, targetY) * 1.5));
                         }
                      }
                   }
@@ -6847,6 +6877,17 @@ public final class AutoMinerEngine {
    }
 
    private static boolean isSafeStandPos(World world, BlockPos feetPos, AutoMinerConfig config) {
+      long key = feetPos.asLong();
+      byte known = STAND.get(key);
+      if (known == 0) {
+         known = (byte)(checkSafeStandPos(world, feetPos, config) ? 1 : 2);
+         STAND.put(key, known);
+      }
+
+      return known == 1;
+   }
+
+   private static boolean checkSafeStandPos(World world, BlockPos feetPos, AutoMinerConfig config) {
       if (!isSafeFloor(world, feetPos.down(), config)) {
          return false;
       } else {
@@ -6912,6 +6953,17 @@ public final class AutoMinerEngine {
    }
 
    static boolean isSafeToBreak(World world, BlockPos pos, AutoMinerConfig config) {
+      long key = pos.asLong();
+      byte known = BREAK.get(key);
+      if (known == 0) {
+         known = (byte)(checkSafeToBreak(world, pos, config) ? 1 : 2);
+         BREAK.put(key, known);
+      }
+
+      return known == 1;
+   }
+
+   private static boolean checkSafeToBreak(World world, BlockPos pos, AutoMinerConfig config) {
       BlockState state = world.getBlockState(pos);
       if (isDangerousBlock(state) || !state.getFluidState().isEmpty()) {
          return false;
@@ -7116,23 +7168,50 @@ public final class AutoMinerEngine {
    }
 
    /**
-    * Po zniszczeniu bloku gra robi krótką przerwę, która mija tylko przy wciśniętym przycisku.
-    * Kamera jedzie wtedy do następnego bloku, a w trakcie przerwy nic po drodze się nie niszczy.
+    * Na co patrzy gracz w tej chwili. Zwykły celownik gry jest z początku ticku, więc tuż po zniszczeniu
+    * bloku pokazuje jeszcze stary blok i na każdym kosztowałoby to jeden tick.
+    */
+   private static HitResult aimedAt(MinecraftClient client, ClientPlayerEntity player) {
+      return client.currentScreen == null && client.crosshairTarget instanceof net.minecraft.util.hit.EntityHitResult entity
+         ? entity
+         : player.raycast(4.5, 1.0F, false);
+   }
+
+   /**
+    * Po zniszczeniu bloku gra robi przerwę 5 ticków, która mija tylko przy wciśniętym przycisku i celowniku
+    * na jakimś bloku. Kamera jedzie wtedy do następnego, a w trakcie przerwy nic po drodze się nie niszczy.
     */
    private static void holdAttackAfterBreak(MinecraftClient client, ClientPlayerEntity player, ClientWorld world, AutoMinerConfig config) {
       if (running
-         && tickCounter - lastBreakTick <= 3L
+         && tickCounter - lastBreakTick <= 4L
          && !eating
          && stashPhase == StashPhase.NONE
          && sellPhase == SellPhase.NONE
+         && !client.options.attackKey.isPressed()
          && client.currentScreen == null
          && client.mouse.isCursorLocked()
-         && client.crosshairTarget instanceof BlockHitResult hit
-         && hit.getType() == Type.BLOCK) {
-         BlockState st = world.getBlockState(hit.getBlockPos());
-         if (st.calcBlockBreakingDelta(player, world, hit.getBlockPos()) < 0.5F && isSafeToBreak(world, hit.getBlockPos(), config)) {
-            client.options.attackKey.setPressed(true);
-         }
+         && aimedAt(client, player) instanceof BlockHitResult hit
+         && hit.getType() == Type.BLOCK
+         && isSafeToBreak(world, hit.getBlockPos(), config)) {
+         client.options.attackKey.setPressed(true);
+      }
+   }
+
+   /**
+    * Kliknięcie w następny blok zamiast samego trzymania przycisku. Gra zaczyna go wtedy niszczyć od razu
+    * po przerwie, a nie tick później. To zwykłe kliknięcie gracza, przerwa zostaje cała.
+    */
+   private static void clickNext(MinecraftClient client, BlockHitResult hit) {
+      if (hit.getBlockPos().equals(clickedPos) || tickCounter - lastBreakTick > 5L) {
+         return;
+      }
+
+      clickedPos = hit.getBlockPos().toImmutable();
+      clickedTick = tickCounter;
+      if (client.currentScreen == null) {
+         net.minecraft.client.option.KeyBinding.onKeyPressed(net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper.getBoundKeyOf(client.options.attackKey));
+      } else if (client.interactionManager != null) {
+         client.interactionManager.attackBlock(hit.getBlockPos(), hit.getSide());
       }
    }
 

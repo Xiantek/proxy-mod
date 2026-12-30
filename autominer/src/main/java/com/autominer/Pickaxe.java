@@ -12,12 +12,13 @@ import net.minecraft.util.math.BlockPos;
 import net.minecraft.world.World;
 
 /**
- * Jak szybki jest kilof gracza. Od Efficiency 6 kamień pęka od razu, od 10 także łupek, a wtedy opłaca się
- * inaczej planować: skręcać po dalsze rudy i biec prosto przez skałę zamiast ją omijać.
+ * Jak szybki jest kilof gracza. Od Efficiency 6 kamień pęka od razu, od 10 także łupek. Bot liczy z tego,
+ * ile naprawdę trwa każda droga, więc z wolnym kilofem omija skałę, a z szybkim biegnie prosto przez nią.
  */
 final class Pickaxe {
    /** Ile tików trwa jeden krok po wolnej drodze. Koszt drogi liczy się w krokach. */
    private static final double STEP_TICKS = 4.6;
+   private static final int BEST_RANGE = 10;
    private static final Map<Block, Integer> TICKS = new HashMap<>();
    private static int level;
    private static long readAt = -100L;
@@ -79,11 +80,12 @@ final class Pickaxe {
          return config.oreScanRadius;
       }
 
-      return level >= 10 ? 8 : level >= 6 ? 7 : 5;
+      // Przejście tunelem do następnej żyły trwa dłużej niż skręt po tę, którą już widać.
+      return BEST_RANGE;
    }
 
    static String describe() {
-      return level >= 10 ? "łupek i kamień od razu" : level >= 6 ? "kamień od razu" : "zwykłe tempo";
+      return level >= 10 ? "łupek i kamień od razu" : level >= 6 ? "kamień od razu" : "najszybciej, jak pozwala gra";
    }
 
 }

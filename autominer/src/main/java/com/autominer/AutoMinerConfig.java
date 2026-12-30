@@ -102,7 +102,7 @@ public class AutoMinerConfig {
    }
 
    public void sanitize() {
-      this.oreScanRadius = clampInt(this.oreScanRadius, 1, 8);
+      this.oreScanRadius = clampInt(this.oreScanRadius, 1, 12);
       if (this.yMode == null) {
          this.yMode = AutoMinerConfig.YMode.AUTO_ORE;
       }

@@ -427,7 +427,7 @@ public class AutoMinerScreen extends Screen {
       int level = Pickaxe.level();
       this.row(ctx, "Dopasuj kopanie do kilofa", level > 0 ? "Efficiency " + level + ": " + Pickaxe.describe() : "Kilof trzymaj na pasku", this.cfg.autoRange, v -> this.cfg.autoRange = v, (c, edge, y) -> Ui.right(c, "zasięg " + Pickaxe.range(this.cfg) + " bl.", Ui.Font.PIXEL, edge, y + 8, Ui.BONE));
       if (!this.cfg.autoRange) {
-         this.row(ctx, "Zasięg szukania rud", "Z tylu bloków bot skręca do rudy", true, null, this.slider(this.cfg.oreScanRadius, 1, 8, " bl.", v -> this.cfg.oreScanRadius = v));
+         this.row(ctx, "Zasięg szukania rud", "Z tylu bloków bot skręca do rudy", true, null, this.slider(this.cfg.oreScanRadius, 1, 12, " bl.", v -> this.cfg.oreScanRadius = v));
       }
 
       this.cy += 7;

@@ -131,7 +131,7 @@ Sam kopie tunele i żyły rud w zwykłym Minecrafcie. Kod jest w folderze `autom
 
 1. Zainstaluj [Fabric Loader](https://fabricmc.net/use/installer/) i [Fabric API](https://modrinth.com/mod/fabric-api)
    dla Minecrafta 1.21.11.
-2. Pobierz [`autominer-3.4.0+1.21.11.jar`](download/autominer-3.4.0%2B1.21.11.jar) do folderu `.minecraft/mods`.
+2. Pobierz [`autominer-3.5.0+1.21.11.jar`](download/autominer-3.5.0%2B1.21.11.jar) do folderu `.minecraft/mods`.
    Starszą wersję AutoMinera usuń z tego folderu. Ustawienia zostaną.
 
 ### Użycie
@@ -144,7 +144,8 @@ Sam kopie tunele i żyły rud w zwykłym Minecrafcie. Kod jest w folderze `autom
 - Skrzynkę zaznaczysz tak: stań przy niej, patrz na nią, naciśnij **M**, a w zakładce **Baza** kliknij
   **Zaznacz tę, na którą patrzę**. Dom numer 3 zapisz wcześniej sam, stojąc obok niej.
 - Mod kopie najpierw rudę, do której ma najbliżej, i zbiera urobek, zanim pójdzie dalej.
-- Sposób kopania dobiera się do Efficiency kilofa (progi 6 i 10): im szybszy kilof, tym dalej skręca po rudy.
+- Sposób kopania dobiera się do Efficiency kilofa (progi 6 i 10). Mod kopie tak szybko, jak pozwala gra, i widzi rudy
+  do 10 bloków w bok.
 - Przez przepaść i nad lawą buduje most z kamienia. Rudę przy wodzie wykopuje i zatyka dziurę, a przy lawie omija.
 - Wszystko, czego nie zaznaczysz, także inne rudy, idzie do `/sell`. To, czego serwer nie kupi, trafia do `/kosz`.
   Jeden stos kamienia zostaje na mosty.

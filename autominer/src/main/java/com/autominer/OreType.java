@@ -43,6 +43,18 @@ public enum OreType {
       return new ItemStack(this.iconItem);
    }
 
+   /** Tekstura bloku tej rudy, pasująca do skały na jej wysokości. */
+   String texture(boolean isNether) {
+      return switch (this) {
+         case ANCIENT_DEBRIS -> "ancient_debris_side";
+         case QUARTZ -> "nether_quartz_ore";
+         case AMETHYST -> "amethyst_block";
+         case OBSIDIAN -> "obsidian";
+         case GOLD -> isNether ? "nether_gold_ore" : "deepslate_gold_ore";
+         default -> (this.overworldY <= 0 ? "deepslate_" : "") + this.name().toLowerCase(java.util.Locale.ROOT) + "_ore";
+      };
+   }
+
    public int suggestedY(boolean isNether) {
       return isNether ? this.netherY : this.overworldY;
    }

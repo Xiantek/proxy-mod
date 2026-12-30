@@ -315,6 +315,18 @@ public final class AutoMinerEngine {
    private AutoMinerEngine() {
    }
 
+   /** Gdzie jest kurs do skrzynki. 0: w kopalni, 1: przy skrzynce. */
+   static float tripPosition() {
+      int phase = stashPhase.ordinal();
+      if (phase >= StashPhase.BASE_FIND_DROP.ordinal() && phase <= StashPhase.BASE_DEPOSIT_GOLD.ordinal()) {
+         return 1.0F;
+      }
+
+      boolean travelling = phase >= StashPhase.TP_BASE_SEND.ordinal() && phase <= StashPhase.TP_BASE_WAIT.ordinal()
+         || phase >= StashPhase.RETURN_HOME_SEND.ordinal() && phase <= StashPhase.RETURN_HOME_WAIT_TP.ordinal();
+      return travelling ? 0.5F : 0.0F;
+   }
+
    public static boolean isRunning() {
       return running;
    }
@@ -389,6 +401,10 @@ public final class AutoMinerEngine {
       long hours = totalSec / 3600L;
       long mins = totalSec % 3600L / 60L;
       long secs = totalSec % 60L;
+      if (totalSec < 60L) {
+         return secs + "s";
+      }
+
       return hours > 0L ? String.format(Locale.ROOT, "%dh %02dm", hours, mins) : String.format(Locale.ROOT, "%dm %02ds", mins, secs);
    }
 
@@ -2459,7 +2475,7 @@ public final class AutoMinerEngine {
                      }
 
                      if (stashPhaseTicks > 55) {
-                        notifyPlayer(client, "§b[AutoMiner] §cNie ma skrzynki przy domu. §7Spójrz na nią i kliknij „Zaznacz skrzynkę” w zakładce Domy.");
+                        notifyPlayer(client, "§b[AutoMiner] §cNie ma skrzynki przy domu. §7Spójrz na nią i kliknij „Zaznacz tę, na którą patrzę” w zakładce Baza.");
                         stashPhase = StashPhase.RETURN_HOME_SEND;
                         stashPhaseTicks = 0;
                      }
@@ -2592,7 +2608,7 @@ public final class AutoMinerEngine {
             if (stashChestPos == null) {
                if (stashPhaseTicks > 30) {
                   releaseControls(client);
-                  notifyPlayer(client, "§b[AutoMiner] §cNie ma skrzynki przy domu. §7Spójrz na nią i kliknij „Zaznacz skrzynkę” w zakładce Domy.");
+                  notifyPlayer(client, "§b[AutoMiner] §cNie ma skrzynki przy domu. §7Spójrz na nią i kliknij „Zaznacz tę, na którą patrzę” w zakładce Baza.");
                   stashPhase = StashPhase.RETURN_HOME_SEND;
                   stashPhaseTicks = 0;
                }

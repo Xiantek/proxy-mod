@@ -10,30 +10,33 @@ import net.minecraft.text.StyleSpriteSource;
 import net.minecraft.text.Text;
 import net.minecraft.util.Identifier;
 
-/** Kolory, napisy i kształty wspólne dla okna i małego panelu w grze. */
+/** Kolory, napisy i kształty wspólne dla okna i małego panelu w grze. Kanty są proste jak bloki. */
 final class Ui {
-   static final int BG = 0xF2111318;
-   static final int SIDE = 0xFF0B0C10;
-   static final int CARD = 0xFF1A1D23;
-   static final int FIELD = 0xFF0E1014;
-   static final int LINE = 0xFF2E333E;
-   static final int HOVER = 0xFF262A33;
-   static final int TEXT = 0xFFECEDF0;
-   static final int DIM = 0xFF9AA1AE;
-   static final int GREEN = 0xFF5FD07F;
-   static final int GREEN_DARK = 0xFF1B3325;
-   static final int INK = 0xFF0C1F12;
-   static final int AMBER = 0xFFF0B44C;
-   static final int RED = 0xFFF26D6D;
-   static final int RED_DARK = 0xFF331D20;
+   /** Łupek: tło okna, wgłębienie i półka. */
+   static final int ROCK = 0xFF27282F;
+   static final int WELL = 0xFF1B1C21;
+   static final int LEDGE = 0xFF383A44;
+   static final int LIGHT = 0xFF4B4E5B;
+   static final int EDGE = 0xFF0C0C0F;
+   static final int BONE = 0xFFF3EEE1;
+   static final int ASH = 0xFFABA99F;
+   /** Światło pochodni: wszystko, co włączone i wybrane. */
+   static final int TORCH = 0xFFFFB638;
+   static final int TORCH_DARK = 0xFFB4700F;
+   static final int INK = 0xFF2C1A02;
+   static final int LAVA = 0xFFFF7552;
+   static final int LAVA_FILL = 0xFFB93A22;
+   static final int LAVA_DARK = 0xFF74200F;
 
    enum Font {
-      TEXT("text"), BOLD("bold"), SMALL("small"), TITLE("title"), BIG("big");
+      TEXT("autominer", "text"), BOLD("autominer", "bold"), SMALL("autominer", "small"),
+      /** Pismo z gry: nagłówki i liczby. */
+      PIXEL("minecraft", "default");
 
       final Style style;
 
-      Font(String id) {
-         this.style = Style.EMPTY.withFont(new StyleSpriteSource.Font(Identifier.of("autominer", id)));
+      Font(String space, String id) {
+         this.style = Style.EMPTY.withFont(new StyleSpriteSource.Font(Identifier.of(space, id)));
       }
    }
 
@@ -64,6 +67,15 @@ final class Ui {
       text(ctx, text, font, middle - width(text, font) / 2, y, color);
    }
 
+   /** Pismo z gry w podwójnym rozmiarze. */
+   static void large(DrawContext ctx, String text, int x, int y, int color) {
+      ctx.getMatrices().pushMatrix();
+      ctx.getMatrices().translate(x, y);
+      ctx.getMatrices().scale(2.0F, 2.0F);
+      text(ctx, text, Font.PIXEL, 0, 0, color);
+      ctx.getMatrices().popMatrix();
+   }
+
    /** Skraca napis, który się nie mieści. */
    static String fit(String text, Font font, int width) {
       if (width(text, font) <= width) {
@@ -78,21 +90,38 @@ final class Ui {
       return text.substring(0, end).stripTrailing() + "…";
    }
 
-   static void sprite(DrawContext ctx, String name, int x, int y, int w, int h, int color) {
-      ctx.drawGuiTexture(RenderPipelines.GUI_TEXTURED, Identifier.of("autominer", name), x, y, w, h, color);
+   /** Tekstura bloku z gry, także z paczki zasobów gracza. */
+   static void block(DrawContext ctx, String name, int x, int y, int color) {
+      ctx.drawTexture(RenderPipelines.GUI_TEXTURED, Identifier.ofVanilla("textures/block/" + name + ".png"), x, y, 0.0F, 0.0F, 16, 16, 16, 16, color);
    }
 
-   static void round(DrawContext ctx, int x, int y, int w, int h, int color) {
-      sprite(ctx, "round", x, y, w, h, color);
+   static void vanilla(DrawContext ctx, String sprite, int x, int y, int w, int h, int color) {
+      ctx.drawGuiTexture(RenderPipelines.GUI_TEXTURED, Identifier.ofVanilla(sprite), x, y, w, h, color);
    }
 
-   static void round(DrawContext ctx, int x, int y, int w, int h, int fill, int line) {
-      sprite(ctx, "round", x, y, w, h, fill);
-      sprite(ctx, "round_line", x, y, w, h, line);
+   static void glow(DrawContext ctx, int middleX, int middleY, int radius, int color) {
+      ctx.drawGuiTexture(RenderPipelines.GUI_TEXTURED, Identifier.of("autominer", "glow"), middleX - radius, middleY - radius, radius * 2, radius * 2, color);
    }
 
-   static void soft(DrawContext ctx, int x, int y, int w, int h, int color) {
-      sprite(ctx, "soft", x, y, w, h, color);
+   static void outline(DrawContext ctx, int x, int y, int w, int h, int color) {
+      ctx.fill(x, y, x + w, y + 1, color);
+      ctx.fill(x, y + h - 1, x + w, y + h, color);
+      ctx.fill(x, y + 1, x + 1, y + h - 1, color);
+      ctx.fill(x + w - 1, y + 1, x + w, y + h - 1, color);
+   }
+
+   /** Płyta wystająca z tła: jasna krawędź u góry, ciemna na dole. */
+   static void slab(DrawContext ctx, int x, int y, int w, int h, int fill, int top, int bottom) {
+      ctx.fill(x, y, x + w, y + h, fill);
+      ctx.fill(x, y, x + w, y + 1, top);
+      ctx.fill(x, y + h - 2, x + w, y + h, bottom);
+   }
+
+   /** Wgłębienie, w którym coś się wpisuje albo przesuwa. */
+   static void well(DrawContext ctx, int x, int y, int w, int h) {
+      ctx.fill(x, y, x + w, y + h, WELL);
+      ctx.fill(x, y, x + w, y + 1, EDGE);
+      ctx.fill(x, y + h - 1, x + w, y + h, LEDGE);
    }
 
    static int mix(int a, int b, float t) {

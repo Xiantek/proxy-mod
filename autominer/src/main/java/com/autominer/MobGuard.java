@@ -49,6 +49,8 @@ final class MobGuard {
 
    private static final double SEE_RANGE = 16.0;
    private static final List<Vec3d> HIDDEN_CREEPERS = new ArrayList<>();
+   /** Łucznicy za ścianą. Omijani tylko wtedy, gdy gracz jest ranny. */
+   private static final List<Vec3d> HIDDEN_ARCHERS = new ArrayList<>();
    private static final Map<Integer, Long> IGNORED_UNTIL = new HashMap<>();
    private static final Map<Integer, Integer> UNREACHABLE = new HashMap<>();
    private static int targetId = -1;
@@ -72,11 +74,14 @@ final class MobGuard {
       Items.CALCITE
    );
 
+   private static final float HURT = 15.0F;
+
    private MobGuard() {
    }
 
    static void reset() {
       HIDDEN_CREEPERS.clear();
+      HIDDEN_ARCHERS.clear();
       IGNORED_UNTIL.clear();
       UNREACHABLE.clear();
       targetId = -1;
@@ -93,12 +98,19 @@ final class MobGuard {
          }
       }
 
+      for (Vec3d a : HIDDEN_ARCHERS) {
+         if (a.squaredDistanceTo(Vec3d.ofCenter(pos)) < 49.0) {
+            return true;
+         }
+      }
+
       return false;
    }
 
    /** true: ten tik należy do obrony i kopanie czeka. */
    static boolean handle(MinecraftClient client, ClientPlayerEntity player, ClientWorld world, AutoMinerConfig config, long tick) {
       HIDDEN_CREEPERS.clear();
+      HIDDEN_ARCHERS.clear();
       if (!config.mobGuard || !player.isAlive()) {
          return false;
       }
@@ -109,6 +121,8 @@ final class MobGuard {
          double dist = Math.sqrt(player.squaredDistanceTo(e));
          if (e instanceof CreeperEntity && !visible) {
             HIDDEN_CREEPERS.add(new Vec3d(e.getX(), e.getY() + 0.85, e.getZ()));
+         } else if (!visible && isArcher(e) && player.getHealth() < HURT) {
+            HIDDEN_ARCHERS.add(new Vec3d(e.getX(), e.getY() + 0.85, e.getZ()));
          }
 
          if (visible) {
@@ -164,6 +178,11 @@ final class MobGuard {
          return true;
       }
 
+      // Ranny nie wygra z łucznikiem: zasłania tunel i wraca, gdy odzyska zdrowie.
+      if (isArcher(foe) && target.dist > 3.0 && player.getHealth() < HURT && seal(client, player, world, foe, tick)) {
+         return true;
+      }
+
       Vec3d center = foe.getBoundingBox().getCenter();
       double aimY = MathHelper.clamp(player.getEyeY(), foe.getBoundingBox().minY + 0.1, foe.getBoundingBox().maxY - 0.15);
       AutoMinerEngine.aimToward(player, new Vec3d(center.x, aimY, center.z), 24.0F, 720.0F);
@@ -177,7 +196,7 @@ final class MobGuard {
       }
 
       // Strzelający stoi daleko, więc trzeba podejść. Reszta przychodzi sama.
-      boolean ranged = foe instanceof RangedAttackMob || foe instanceof BlazeEntity;
+      boolean ranged = isArcher(foe);
       if (hit) {
          waitTicks = 0;
          UNREACHABLE.remove(foe.getId());
@@ -187,6 +206,8 @@ final class MobGuard {
       boolean comeCloser = target.dist > 3.0 && (ranged || waitTicks > 30 && !(foe instanceof CreeperEntity));
       BlockPos closer = comeCloser ? findStep(player, world, config, threats, foe, false) : null;
       step(client, player, closer);
+      // Do strzelającego biegiem: idąc, dostaje się kilka strzał więcej.
+      client.options.sprintKey.setPressed(ranged && closer != null && client.options.forwardKey.isPressed() && player.getHungerManager().getFoodLevel() > 6);
       if (closer == null) {
          if (waitTicks > (comeCloser ? 8 : 80)) {
             // Nie ma dojścia. Chwila kopania zwykle je otwiera, więc odpuszcza na dłużej dopiero po kilku próbach.
@@ -202,6 +223,10 @@ final class MobGuard {
       }
 
       return true;
+   }
+
+   private static boolean isArcher(Entity e) {
+      return e instanceof RangedAttackMob || e instanceof BlazeEntity;
    }
 
    private static boolean isThreat(Entity e) {

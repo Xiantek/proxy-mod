@@ -255,6 +255,12 @@ public final class AutoMinerEngine {
    private static float moveYaw = 0.0F;
    private static BlockPos lastMinedOre = null;
    private static BlockPos lastScan = null;
+   private static int repairFails = 0;
+   /** Na ile kratek do przodu wolno kopać. Przy dojściu do rudy tylko do końca prostego odcinka. */
+   private static int tunnelReach = 3;
+   /** Trwa runStraight. Jeśli prosto się nie da, zgłasza to przez straightBlocked, zamiast szukać objazdu, który znów wywołałby runStraight. */
+   private static boolean straightRun = false;
+   private static boolean straightBlocked = false;
    /** Wyniki sprawdzania bloków z tego ticku. Planowanie pyta o ten sam blok dziesiątki razy. */
    private static final it.unimi.dsi.fastutil.longs.Long2ByteOpenHashMap STAND = new it.unimi.dsi.fastutil.longs.Long2ByteOpenHashMap();
    private static final it.unimi.dsi.fastutil.longs.Long2ByteOpenHashMap BREAK = new it.unimi.dsi.fastutil.longs.Long2ByteOpenHashMap();
@@ -270,6 +276,7 @@ public final class AutoMinerEngine {
    private static int failures = 0;
    private static long lastFailureTick = -10000L;
    private static BlockPos plugPos = null;
+   private static long plugFrom = 0L;
    private static long plugUntil = 0L;
    private static boolean canPlug = false;
    private static int steadyTunnelMissTicks = 0;
@@ -1043,7 +1050,7 @@ public final class AutoMinerEngine {
    static void safeTick(MinecraftClient client) {
       try {
          tick(client);
-      } catch (RuntimeException e) {
+      } catch (RuntimeException | StackOverflowError e) {
          LOG.error("Błąd podczas kopania", e);
          veinQueue.clear();
          path.clear();
@@ -1773,6 +1780,7 @@ public final class AutoMinerEngine {
       } else if (repairSlot >= 0) {
          ItemStack stack = player.getInventory().getStack(repairSlot);
          if (!needsRepair(stack, config)) {
+            repairFails = 0;
             repairSlot = -1;
             repairPhaseTicks = 0;
             repairCommandSent = false;
@@ -1789,7 +1797,9 @@ public final class AutoMinerEngine {
             if (!repairCommandSent && repairPhaseTicks >= 2 && client.getNetworkHandler() != null && tickCounter >= nextCommandTick) {
                client.getNetworkHandler().sendChatCommand("repair");
                repairCommandSent = true;
-               nextRepairTick = tickCounter + 100L;
+               // Gdy komenda nie działa, na przykład ma przerwę, kolejne próby są coraz rzadsze.
+               nextRepairTick = tickCounter + Math.min(1200L, 100L << Math.min(4, repairFails));
+               repairFails++;
                nextCommandTick = tickCounter + 45L;
             }
 
@@ -1804,6 +1814,7 @@ public final class AutoMinerEngine {
       } else {
          int lowToolSlot = findLowDurabilityToolSlot(player, config);
          if (lowToolSlot < 0) {
+            repairFails = 0;
             return false;
          } else {
             ItemStack lowStack = player.getInventory().getStack(lowToolSlot);
@@ -2386,6 +2397,8 @@ public final class AutoMinerEngine {
       cancelMining(client);
       aimActive = false;
       path.clear();
+      Bridge.reset();
+      plugPos = null;
       stashWalkPath.clear();
       stashTriedSlots.clear();
       stashStandalone = standalone;
@@ -3206,6 +3219,9 @@ public final class AutoMinerEngine {
          if (!diedWhileMining) {
             diedWhileMining = true;
             deathTicks = 0;
+            Bridge.reset();
+            plugPos = null;
+            oreMemory.clear();
             releaseControls(client);
             resetStashState();
             sellPhase = SellPhase.NONE;
@@ -3594,7 +3610,7 @@ public final class AutoMinerEngine {
                BlockPos pos = center.add(dx, dy, dz);
                if (!veinQueue.contains(pos) && !isTempBlocked(pos)) {
                   BlockState st = world.getBlockState(pos);
-                  if (config.isTargetOreBlock(st.getBlock()) && isSafeToBreak(world, pos, config)) {
+                  if (config.isTargetOreBlock(st.getBlock()) && !isBeyondBorder(pos) && isSafeToBreak(world, pos, config)) {
                      if (newlyFound == null) {
                         newlyFound = new ArrayList<>();
                      }
@@ -4466,8 +4482,15 @@ public final class AutoMinerEngine {
       }
    }
 
+   /** Za zamkniętą granicą nie ma czego szukać, nawet jeśli widać stamtąd rudy. */
+   private static boolean isBeyondBorder(BlockPos pos) {
+      return borderBlockedDir != null && borderTriggerPos != null && forwardProgress(borderTriggerPos, pos, borderBlockedDir) >= -1;
+   }
+
    private static void turnAwayFromBorder(MinecraftClient client, String reason) {
       if (!sectorEscaping && tickCounter >= nextSectorTurnTick) {
+         oreMemory.clear();
+         Bridge.reset();
          borderBlockedDir = tunnelDir;
          borderBlockedUntilTick = tickCounter + 1200L;
          borderTriggerPos = client.player != null ? client.player.getBlockPos().toImmutable() : null;
@@ -5170,7 +5193,7 @@ public final class AutoMinerEngine {
       int safeCount = 0;
       BlockPos prev = feet;
 
-      for (int i = 0; i < 3; i++) {
+      for (int i = 0; i < tunnelReach; i++) {
          BlockPos col = feet.offset(tunnelDir, i + 1);
          if (!canStepBetween(world, prev, col, config)) {
             break;
@@ -5343,6 +5366,11 @@ public final class AutoMinerEngine {
             }
          } else {
             if (!ahead1Clear) {
+               if (straightRun) {
+                  straightBlocked = true;
+                  return;
+               }
+
                cancelMining(client);
                List<BlockPos> detour = findSafeForwardDetour(world, feet, config, false);
                if (detour != null && !detour.isEmpty()) {
@@ -5658,7 +5686,7 @@ public final class AutoMinerEngine {
       }
    }
 
-   /** Co najmniej trzy kroki prosto po równym: ta sama technika co w tunelu. */
+   /** Prosty odcinek po równym: ta sama technika co w tunelu, więc kamera nie skacze między górnym i dolnym blokiem. */
    private static boolean runStraight(MinecraftClient client, ClientPlayerEntity player, ClientWorld world, BlockPos feet, AutoMinerConfig config) {
       if (path.contains(feet)) {
          while (!path.isEmpty() && !path.peekFirst().equals(feet)) {
@@ -5670,13 +5698,14 @@ public final class AutoMinerEngine {
          }
       }
 
-      if (path.size() < 3 || !player.isOnGround()) {
+      if (path.isEmpty() || path.peekFirst().equals(feet) || !player.isOnGround()) {
          return false;
       }
 
       Direction run = null;
       BlockPos prev = feet;
       int steps = 0;
+      int blocks = 0;
       for (BlockPos step : path) {
          if (steps == 3) {
             break;
@@ -5687,13 +5716,23 @@ public final class AutoMinerEngine {
             d = prev.offset(side).equals(step) ? side : d;
          }
 
-         if (d == null || run != null && d != run || !canStepBetween(world, prev, step, config)) {
+         if (d == null || run != null && d != run) {
+            break;
+         }
+
+         if (!canStepBetween(world, prev, step, config)) {
             return false;
          }
 
+         blocks += countBlocksToBreakForStep(world, prev, step);
          run = d;
          prev = step;
          steps++;
+      }
+
+      // Krótki wolny odcinek to zwykły spacer, tam lepiej patrzeć przed siebie.
+      if (steps == 0 || steps < 3 && blocks == 0) {
+         return false;
       }
 
       Direction tunnel = tunnelDir;
@@ -5701,15 +5740,24 @@ public final class AutoMinerEngine {
       String what = detail;
       Deque<BlockPos> plan = new ArrayDeque<>(path);
       tunnelDir = run;
-      tickFastStraightTunnel(client, player, world, feet, feet.offset(run), config);
-      tunnelDir = tunnel;
-      state = was;
-      detail = what;
+      tunnelReach = steps;
+      straightRun = true;
+      straightBlocked = false;
+      try {
+         tickFastStraightTunnel(client, player, world, feet, feet.offset(run), config);
+      } finally {
+         straightRun = false;
+         tunnelDir = tunnel;
+         tunnelReach = 3;
+         state = was;
+         detail = what;
+      }
+
       if (path.isEmpty()) {
          path.addAll(plan);
       }
 
-      return true;
+      return !straightBlocked;
    }
 
    private static BlockPos peekSecondStep() {
@@ -6091,7 +6139,8 @@ public final class AutoMinerEngine {
       for (Direction d : Direction.values()) {
          if (d != Direction.DOWN && !world.getBlockState(immutable.offset(d)).getFluidState().isEmpty()) {
             plugPos = immutable;
-            plugUntil = tickCounter + 60L;
+            plugFrom = tickCounter + 5L + dropWaitTicks(player);
+            plugUntil = tickCounter + 90L;
          }
       }
 
@@ -6173,6 +6222,7 @@ public final class AutoMinerEngine {
             && ore.getSquaredDistance(from) <= Math.pow(Pickaxe.range(config) + 5.0, 2.0)
             && !veinQueue.contains(ore)
             && !isTempBlocked(ore)
+            && !isBeyondBorder(ore)
             && isSafeToBreak(world, ore, config)) {
             veinQueue.add(ore);
          }
@@ -6979,12 +7029,15 @@ public final class AutoMinerEngine {
          return true;
       } else {
          boolean ignoreWater = waterEscapeTicks > 0;
+         // Uciekając z płynącej wody, nie wolno przebić się do jeziora. Chyba że bot sam w nim stoi.
+         boolean keepLakesShut = ignoreWater && !isInStillWater();
 
          // Rudę przy wodzie też warto wykopać, jeśli jest czym zatkać dziurę.
          ignoreWater = ignoreWater || canPlug && config.isTargetOreBlock(state.getBlock());
+         keepLakesShut = keepLakesShut && !(canPlug && config.isTargetOreBlock(state.getBlock()));
          for (Direction dir : Direction.values()) {
             BlockState neighbor = world.getBlockState(pos.offset(dir));
-            if (isFluidHazard(neighbor, ignoreWater)) {
+            if (isFluidHazard(neighbor, ignoreWater) || keepLakesShut && neighbor.getFluidState().isStill()) {
                return false;
             }
          }
@@ -7006,6 +7059,13 @@ public final class AutoMinerEngine {
 
          return true;
       }
+   }
+
+   private static boolean isInStillWater() {
+      ClientPlayerEntity player = MinecraftClient.getInstance().player;
+      return player != null
+         && (player.getEntityWorld().getFluidState(player.getBlockPos()).isStill()
+            || player.getEntityWorld().getFluidState(player.getBlockPos().up()).isStill());
    }
 
    private static boolean hasFallingBlockAbove(World world, BlockPos col) {
@@ -7223,11 +7283,21 @@ public final class AutoMinerEngine {
          return false;
       }
 
-      if (tickCounter > plugUntil
-         || !world.getBlockState(plugPos).isReplaceable()
-         || !MobGuard.fill(client, player, world, plugPos, tickCounter)) {
+      // Kamień wstawiony w leżącą rudę wypchnąłby ją do wody. Prąd sam wyniesie ją do gracza, więc bot chwilę czeka.
+      boolean oreInside = tickCounter < plugFrom
+         || tickCounter < plugUntil - 45L
+            && !world.getEntitiesByClass(ItemEntity.class, new Box(plugPos), e -> !e.isRemoved() && isValuableOreDrop(e, AutoMinerClient.getConfig())).isEmpty();
+      if (!oreInside
+         && (tickCounter > plugUntil
+            || !world.getBlockState(plugPos).isReplaceable()
+            || !MobGuard.fill(client, player, world, plugPos, tickCounter))) {
          plugPos = null;
          return false;
+      }
+
+      if (oreInside) {
+         releaseMovementKeys(client);
+         aimActive = false;
       }
 
       cancelMining(client);

@@ -3,6 +3,7 @@ package com.autominer;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -19,6 +20,8 @@ import net.minecraft.entity.ai.RangedAttackMob;
 import net.minecraft.entity.mob.BlazeEntity;
 import net.minecraft.entity.mob.CreeperEntity;
 import net.minecraft.entity.mob.EndermanEntity;
+import net.minecraft.entity.mob.PhantomEntity;
+import net.minecraft.entity.mob.SpiderEntity;
 import net.minecraft.entity.mob.MobEntity;
 import net.minecraft.entity.mob.Monster;
 import net.minecraft.entity.mob.PiglinEntity;
@@ -56,6 +59,17 @@ final class MobGuard {
    private static int targetId = -1;
    private static int targetTicks = 0;
    private static int waitTicks = 0;
+   /** Creepery, które widać, ale nie mają jak podejść, np. w dole. Bot pracuje dalej i nie wchodzi im w zasięg. */
+   private static final List<Vec3d> STRANDED_CREEPERS = new ArrayList<>();
+   private static final Map<Integer, Boolean> CAN_REACH = new HashMap<>();
+   private static final Map<Integer, Long> REACH_CHECKED = new HashMap<>();
+   private static final Map<Integer, Long> LAST_SEEN = new HashMap<>();
+   private static long lastProgress = 0L;
+   private static long lastTarget = -100L;
+   private static long lastHit = 0L;
+   private static double closest = 0.0;
+   private static Vec3d progressPos = Vec3d.ZERO;
+   private static final Map<Integer, Double> IGNORED_AT = new HashMap<>();
    private static long nextPlaceTick = 0L;
    private static boolean awayIsSafe = false;
    private static final Set<Item> FILLER = Set.of(
@@ -83,7 +97,12 @@ final class MobGuard {
       HIDDEN_CREEPERS.clear();
       HIDDEN_ARCHERS.clear();
       IGNORED_UNTIL.clear();
+      IGNORED_AT.clear();
       UNREACHABLE.clear();
+      CAN_REACH.clear();
+      REACH_CHECKED.clear();
+      LAST_SEEN.clear();
+      STRANDED_CREEPERS.clear();
       targetId = -1;
       targetTicks = 0;
       waitTicks = 0;
@@ -93,7 +112,7 @@ final class MobGuard {
    /** Ściany, za którą stoi creeper, nie wolno przebijać. */
    static boolean isCreeperBehind(BlockPos pos) {
       for (Vec3d c : HIDDEN_CREEPERS) {
-         if (c.squaredDistanceTo(Vec3d.ofCenter(pos)) < 12.25) {
+         if (c.squaredDistanceTo(Vec3d.ofCenter(pos)) < 12.25 && !leadsAway(c, pos)) {
             return true;
          }
       }
@@ -111,6 +130,7 @@ final class MobGuard {
    static boolean handle(MinecraftClient client, ClientPlayerEntity player, ClientWorld world, AutoMinerConfig config, long tick) {
       HIDDEN_CREEPERS.clear();
       HIDDEN_ARCHERS.clear();
+      STRANDED_CREEPERS.clear();
       if (!config.mobGuard || !player.isAlive()) {
          return false;
       }
@@ -125,6 +145,23 @@ final class MobGuard {
             HIDDEN_ARCHERS.add(new Vec3d(e.getX(), e.getY() + 0.85, e.getZ()));
          }
 
+         if (e instanceof CreeperEntity) {
+            if (visible) {
+               LAST_SEEN.put(e.getId(), tick);
+            }
+
+            boolean reach = canReach(world, player, e, tick);
+            if (!visible || !reach || IGNORED_UNTIL.getOrDefault(e.getId(), 0L) > tick) {
+               STRANDED_CREEPERS.add(new Vec3d(e.getX(), e.getY(), e.getZ()));
+            }
+
+            boolean hissing = fuseLeft(e) < Double.MAX_VALUE && dist < 7.0;
+            if (!visible && (hissing || reach && dist < 6.0 && tick - LAST_SEEN.getOrDefault(e.getId(), -1000L) < 25L)) {
+               // Schował się za rogiem, ale zaraz wyjdzie. Gdy syczy za ścianą, nie wolno jej teraz rozkopać.
+               threats.add(new Threat(e, dist, false));
+            }
+         }
+
          if (visible) {
             if (e instanceof WardenEntity) {
                AutoMinerEngine.disconnectNow(client, "[AutoMiner] Warden w pobliżu, wychodzę");
@@ -137,7 +174,7 @@ final class MobGuard {
 
       Threat target = null;
       for (Threat t : threats) {
-         if (mustReact(t, tick) && (target == null || priority(t) < priority(target))) {
+         if (mustReact(world, player, t, tick) && (target == null || priority(t) < priority(target))) {
             target = t;
          }
       }
@@ -152,8 +189,17 @@ final class MobGuard {
          targetId = foe.getId();
          targetTicks = 0;
          waitTicks = 0;
+         // Przeskakiwanie wzroku między mobami to nie postęp, więc zegar biegnie dalej. Każdy creeper liczy się osobno.
+         if (tick - lastTarget > 20L || foe instanceof CreeperEntity) {
+            lastProgress = tick;
+            lastHit = tick;
+         }
+
+         closest = target.dist;
+         progressPos = new Vec3d(foe.getX(), foe.getY(), foe.getZ());
       }
 
+      lastTarget = tick;
       targetTicks++;
       if (client.currentScreen instanceof HandledScreen) {
          player.closeHandledScreen();
@@ -163,7 +209,7 @@ final class MobGuard {
       double fuse = fuseLeft(foe);
       boolean exploding = fuse < Double.MAX_VALUE;
       // Ping liczy się raz (tam i z powrotem). Większy zapas wyrzucał z gry, choć bot zdążyłby odejść.
-      if (exploding && fuse <= 10.0 + pingTicks(player) && blastDamage(player, foe, target.dist) > player.getHealth() - minHealthAfterBlast(config)) {
+      if (exploding && target.visible && fuse <= 10.0 + pingTicks(player) && blastDamage(player, foe, target.dist) > player.getHealth() - minHealthAfterBlast(config)) {
          AutoMinerEngine.disconnectNow(client, "[AutoMiner] Wybuch tuż obok, nie było gdzie uciec");
          return true;
       }
@@ -188,7 +234,37 @@ final class MobGuard {
       double aimY = MathHelper.clamp(player.getEyeY(), foe.getBoundingBox().minY + 0.1, foe.getBoundingBox().maxY - 0.15);
       AutoMinerEngine.aimToward(player, new Vec3d(center.x, aimY, center.z), 24.0F, 720.0F);
       boolean canFight = !(foe instanceof TntEntity);
-      boolean hit = canFight && tryHit(client, player, foe);
+      boolean hit = canFight && target.visible && tryHit(client, player, foe);
+      boolean foeMoves = canReach(world, player, foe, tick) && foe.squaredDistanceTo(progressPos) > 1.0;
+      if (hit || exploding) {
+         lastHit = tick;
+      }
+
+      if (hit || exploding || foeMoves && tick - lastHit < 160L || target.dist < closest - 0.4) {
+         lastProgress = tick;
+         progressPos = new Vec3d(foe.getX(), foe.getY(), foe.getZ());
+         closest = Math.min(closest, target.dist);
+      }
+
+      long idle = tick - lastProgress;
+      boolean hunting = foe instanceof CreeperEntity && canReach(world, player, foe, tick);
+      if (hunting && idle > 30L && idle < 50L && target.dist < 6.0 && seal(client, player, world, foe, tick)) {
+         return true;
+      }
+
+      if (idle > (hunting ? 120L : (isArcher(foe) ? 80L : 30L))) {
+         // Stoją i patrzą na siebie, więc bot wraca do pracy. Gdy mob podejdzie albo creeper zacznie syczeć, i tak zareaguje.
+         for (Threat t : threats) {
+            if (t.entity == foe || t.dist > 2.8 && !isArcher(t.entity) && !(t.entity instanceof CreeperEntity) && !(t.entity instanceof TntEntity)) {
+               IGNORED_UNTIL.put(t.entity.getId(), tick + 100L);
+               IGNORED_AT.put(t.entity.getId(), t.dist);
+            }
+         }
+
+         targetId = -1;
+         return false;
+      }
+
       double keep = foe instanceof CreeperEntity ? 3.2 : 2.4;
       if (exploding || target.dist < keep) {
          waitTicks = 0;
@@ -221,6 +297,7 @@ final class MobGuard {
       if (targetTicks > 600) {
          // Mob, którego nie da się zabić, np. ozdoba serwera.
          IGNORED_UNTIL.put(foe.getId(), tick + 1200L);
+         IGNORED_AT.remove(foe.getId());
       }
 
       return true;
@@ -247,7 +324,7 @@ final class MobGuard {
       }
    }
 
-   private static boolean mustReact(Threat t, long tick) {
+   private static boolean mustReact(ClientWorld world, ClientPlayerEntity player, Threat t, long tick) {
       if (t.entity instanceof TntEntity) {
          return t.dist < 9.0;
       }
@@ -258,11 +335,90 @@ final class MobGuard {
 
       boolean ignored = IGNORED_UNTIL.getOrDefault(t.entity.getId(), 0L) > tick;
       if (ignored) {
-         return t.entity instanceof CreeperEntity && t.dist < 4.5;
+         // Mob, który jednak podchodzi, znowu się liczy.
+         return IGNORED_AT.containsKey(t.entity.getId())
+            && t.dist < Math.min(t.entity instanceof CreeperEntity ? 5.5 : 4.5, IGNORED_AT.get(t.entity.getId()) - 0.7)
+            && canReach(world, player, t.entity, tick);
+      }
+
+      // Mob w dole albo za przepaścią nie podejdzie, więc nie ma na co czekać.
+      if (!isArcher(t.entity) && !canReach(world, player, t.entity, tick)) {
+         return t.dist < (t.entity.getId() == targetId ? 3.8 : 3.2);
       }
 
       boolean shooting = (t.entity instanceof RangedAttackMob || t.entity instanceof BlazeEntity) && ((MobEntity)t.entity).isAttacking();
       return t.dist < (shooting ? 14.0 : 8.0);
+   }
+
+   /** Miejsce dalej od creepera niż gracz. Odejść wolno zawsze, inaczej bot utknąłby obok niego. */
+   private static boolean leadsAway(Vec3d creeper, BlockPos pos) {
+      ClientPlayerEntity player = MinecraftClient.getInstance().player;
+      if (player == null) {
+         return false;
+      }
+
+      BlockPos feet = player.getBlockPos();
+      double there = Math.hypot(pos.getX() + 0.5 - creeper.x, pos.getZ() + 0.5 - creeper.z);
+      double here = Math.hypot(feet.getX() + 0.5 - creeper.x, feet.getZ() + 0.5 - creeper.z);
+      return pos.getY() >= feet.getY() && there > here + 0.1;
+   }
+
+   /** Pozycja gracza zbyt blisko creepera, który stoi niżej albo nie ma jak podejść. */
+   static boolean isCreeperNear(BlockPos feet) {
+      for (Vec3d c : STRANDED_CREEPERS) {
+         if (c.squaredDistanceTo(feet.getX() + 0.5, feet.getY(), feet.getZ() + 0.5) < 9.6 && !leadsAway(c, feet)) {
+            return true;
+         }
+      }
+
+      return false;
+   }
+
+   /** Czy mob dojdzie na tyle blisko, żeby zaszkodzić. Wchodzi na jeden blok, w dół zeskakuje. */
+   private static boolean canReach(ClientWorld world, ClientPlayerEntity player, Entity e, long tick) {
+      int id = e.getId();
+      if (REACH_CHECKED.getOrDefault(id, -100L) + 8L > tick) {
+         return CAN_REACH.getOrDefault(id, true);
+      }
+
+      if (e instanceof SpiderEntity || e instanceof EndermanEntity || e instanceof PhantomEntity || e.hasNoGravity() || e.isTouchingWater()) {
+         return true;
+      }
+
+      double near = e instanceof CreeperEntity ? 2.9 : 1.9;
+      BlockPos start = e.getBlockPos();
+      ArrayDeque<BlockPos> queue = new ArrayDeque<>();
+      Set<BlockPos> seen = new HashSet<>();
+      queue.add(start);
+      seen.add(start);
+      boolean reach = !e.isOnGround();
+      while (!reach && !queue.isEmpty()) {
+         BlockPos cur = queue.poll();
+         // Sprawdza też, że droga nie jest zbyt długa: wtedy lepiej uważać.
+         if (seen.size() > 400 || player.squaredDistanceTo(cur.getX() + 0.5, cur.getY(), cur.getZ() + 0.5) < near * near) {
+            reach = true;
+            break;
+         }
+
+         for (Direction dir : Direction.Type.HORIZONTAL) {
+            for (int dy : new int[]{1, 0, -1, -2, -3}) {
+               BlockPos next = cur.offset(dir).up(dy);
+               if (!seen.contains(next) && isOpen(world, next) && isOpen(world, next.up()) && !isOpen(world, next.down()) && (dy <= 0 || isOpen(world, cur.up(2)))) {
+                  seen.add(next);
+                  queue.add(next);
+                  break;
+               }
+            }
+         }
+      }
+
+      REACH_CHECKED.put(id, tick);
+      CAN_REACH.put(id, reach);
+      return reach;
+   }
+
+   private static boolean isOpen(ClientWorld world, BlockPos pos) {
+      return world.getBlockState(pos).getCollisionShape(world, pos).isEmpty();
    }
 
    private static double priority(Threat t) {

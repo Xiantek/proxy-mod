@@ -202,6 +202,8 @@ public final class AutoMinerEngine {
    private static long lastRotateNotifyTick = -200L;
    private static BlockPos fallingPileCol = null;
    private static long fallingPileHoldUntilTick = 0L;
+   /** Do tego tiku wolno kopać pod wysokim słupem żwiru, bo innej drogi nie ma. */
+   private static long pilesAllowedUntil = 0L;
    private static BlockPos miningPos = null;
    private static BlockPos activeOreTarget = null;
    private static boolean miningWasOre = false;
@@ -267,6 +269,10 @@ public final class AutoMinerEngine {
    private static final Map<BlockPos, Integer> oreFails = new HashMap<>();
    private static final Map<BlockPos, Long> oreMemory = new HashMap<>();
    /** Następny blok po tym, który bot właśnie kopie. Kamera zaczyna do niego jechać wcześniej. */
+   /** Tak blisko w poziomie bot podchodzi, zanim stanie i zacznie kopać. */
+   private static final double NEAR_SQ = 3.8;
+   private static BlockPos noWayTo = null;
+   private static long noWayUntil = 0L;
    private static BlockPos leadFor = null;
    private static BlockPos leadTo = null;
    private static long lastBreakTick = -100L;
@@ -714,6 +720,7 @@ public final class AutoMinerEngine {
          String yNote = baseY == startY ? "Y " + baseY : "schodki z Y " + startY + " na " + baseY;
          notifyPlayer(client, "§b[AutoMiner] §aStart §7(" + directionLabel(tunnelDir) + ", " + yNote + ")");
          diedWhileMining = false;
+         noWayTo = null;
          MobGuard.reset();
          Bridge.reset();
          oreFails.clear();
@@ -1156,6 +1163,12 @@ public final class AutoMinerEngine {
                         waterEscapeTicks--;
                      }
 
+                     if (stepOutOfPile(client, player, world, config)) {
+                        anchorX = Double.NaN;
+                        anchorTick = tickCounter;
+                        return;
+                     }
+
                      if (checkInventoryFullOrSell(client, player, config)) {
                         aimActive = false;
                         anchorX = Double.NaN;
@@ -1225,7 +1238,7 @@ public final class AutoMinerEngine {
                                        releaseMoveAndAttack(client);
                                        BlockPos cell = player.getBlockPos();
                                        BlockPos under = new BlockPos(dropSpawnWaitPos.getX(), cell.getY(), dropSpawnWaitPos.getZ());
-                                       if (canStepBetween(world, cell, under, config) && countBlocksToBreakForStep(world, cell, under) == 0) {
+                                       if (canStepBetween(world, cell, under, config) && countBlocksToBreakForStep(world, cell, under) == 0 && !hasFallingColumnAt(world, under)) {
                                           steerTo(client, player, under.getX() + 0.5, under.getZ() + 0.5, true);
                                        }
 
@@ -3699,31 +3712,17 @@ public final class AutoMinerEngine {
          boolean standingOnOre = targetOre.equals(feet.down());
          double horizSq = Math.pow(oreCenter.x - player.getX(), 2.0) + Math.pow(oreCenter.z - player.getZ(), 2.0);
          boolean verticalClose = targetOre.getY() >= feet.getY() - 1 && targetOre.getY() <= feet.getY() + 2;
-         boolean closeEnough = horizSq <= 3.8024999999999998 && verticalClose;
+         boolean closeEnough = horizSq <= NEAR_SQ && verticalClose;
          boolean reach = !standingOnOre && isOreInReach(world, player, eye, targetOre);
-         if (!closeEnough && reach) {
+         if (reach) {
+            if (horizSq > NEAR_SQ && comeCloser(client, player, world, targetOre, config)) {
+               updateWalkStuckDetector(client, player, world, config);
+               return true;
+            }
+
             VisibleAim open = findVisibleAimPoint(world, player, eye, targetOre);
-            releaseMovementKeys(client);
-            if ((tickCounter & 7L) == 0L && (path.isEmpty() || !isPathValidForTarget(world, feet, path, targetOre, config))) {
-               List<BlockPos> closer = findSafePathToOre(world, feet, targetOre, config, true);
-               path.clear();
-               if (closer != null) {
-                  path.addAll(closer);
-               }
-            }
-
-            BlockPos step = path.peekFirst();
-            if (step != null && step.equals(feet)) {
-               path.pollFirst();
-               step = path.peekFirst();
-            }
-
-            if (step != null
-               && step.getY() == feet.getY()
-               && player.isOnGround()
-               && canStepBetween(world, feet, step, config)
-               && countBlocksToBreakForStep(world, feet, step) == 0) {
-               steerTo(client, player, step.getX() + 0.5, step.getZ() + 0.5, path.size() == 1);
+            if (horizSq <= NEAR_SQ || path.isEmpty()) {
+               releaseMovementKeys(client);
             }
 
             mineBlock(client, player, world, targetOre, open.aimPoint, config, true, null, 0);
@@ -3790,6 +3789,66 @@ public final class AutoMinerEngine {
          updateWalkStuckDetector(client, player, world, config);
          return true;
       }
+   }
+
+   /**
+    * Podchodzi do bloku, zamiast kopać go z daleka, bo i tak trzeba potem pójść po to, co wypadnie.
+    * false: jest już blisko albo nie ma krótkiej drogi, więc można kopać stąd. Gdy droga jest wolna,
+    * idzie i pozwala kopać po drodze.
+    */
+   private static boolean comeCloser(MinecraftClient client, ClientPlayerEntity player, ClientWorld world, BlockPos target, AutoMinerConfig config) {
+      BlockPos feet = player.getBlockPos();
+      if (target.equals(noWayTo) && tickCounter < noWayUntil) {
+         path.clear();
+         return false;
+      }
+
+      if (path.isEmpty() || flatDistanceSq(path.peekLast(), target) > 3.1 || !isPathValidForTarget(world, feet, path, target, config)) {
+         List<BlockPos> closer = findSafePathToOre(world, feet, target, config, true);
+         int dig = 0;
+         if (closer != null) {
+            BlockPos prev = feet;
+            for (BlockPos step : closer) {
+               dig += step.equals(prev) ? 0 : countBlocksToBreakForStep(world, prev, step);
+               prev = step;
+            }
+         }
+
+         path.clear();
+         if (closer == null || closer.isEmpty() || closer.size() > 8 || dig > 6) {
+            noWayTo = target.toImmutable();
+            noWayUntil = tickCounter + 20L;
+            return false;
+         }
+
+         path.addAll(closer);
+         walkStepTicks = 0;
+         lastWalkStep = null;
+      }
+
+      BlockPos step = path.peekFirst();
+      if (step.equals(feet) && path.size() > 1) {
+         path.pollFirst();
+         step = path.peekFirst();
+      }
+
+      if (step.getY() == feet.getY()
+         && player.isOnGround()
+         && canStepBetween(world, feet, step, config)
+         && countBlocksToBreakForStep(world, feet, step) == 0
+         && !isPileFalling(world, step)) {
+         steerTo(client, player, step.getX() + 0.5, step.getZ() + 0.5, path.size() == 1);
+         return false;
+      }
+
+      followPathStep(client, player, world, config);
+      return true;
+   }
+
+   private static double flatDistanceSq(BlockPos a, BlockPos b) {
+      double dx = a.getX() - b.getX();
+      double dz = a.getZ() - b.getZ();
+      return dx * dx + dz * dz;
    }
 
    private static boolean hasNearbyValuableDrop(ClientPlayerEntity player, ClientWorld world, AutoMinerConfig config, BlockPos focusPos) {
@@ -4073,12 +4132,22 @@ public final class AutoMinerEngine {
                         if (support != null) {
                            Vec3d eye = player.getEyePos();
                            Vec3d supCenter = Vec3d.ofCenter(support);
+                           double supSq = Math.pow(supCenter.x - player.getX(), 2.0) + Math.pow(supCenter.z - player.getZ(), 2.0);
+                           if (supSq > NEAR_SQ && comeCloser(client, player, world, support, config)) {
+                              dropPathFailTicks = 0;
+                              detail = "zrzucam " + nearestDrop.getStack().getName().getString();
+                              return true;
+                           }
+
                            if (eye.squaredDistanceTo(supCenter) <= 18.0625) {
                               VisibleAim vis = findVisibleAimPoint(world, player, eye, support);
                               if (vis != null) {
                                  dropPathFailTicks = 0;
-                                 path.clear();
-                                 releaseMovementKeys(client);
+                                 if (supSq <= NEAR_SQ || path.isEmpty()) {
+                                    path.clear();
+                                    releaseMovementKeys(client);
+                                 }
+
                                  detail = "zrzucam " + nearestDrop.getStack().getName().getString();
                                  mineBlock(client, player, world, support, vis.aimPoint, config, false, null, 0);
                                  return true;
@@ -4732,6 +4801,17 @@ public final class AutoMinerEngine {
             borderTriggerPos = null;
          }
 
+         if (chosenDir == null && tickCounter > pilesAllowedUntil) {
+            for (Direction d : HORIZONTAL_DIRS) {
+               if (isTallPile(world, feet.offset(d))) {
+                  // Wokół sam żwir, więc trzeba się przez niego przekopać.
+                  pilesAllowedUntil = tickCounter + 120L;
+                  forgetChecks();
+                  return;
+               }
+            }
+         }
+
          if (chosenDir == null) {
             tempBlocked.clear();
             if (waterEscapeTicks == 0) {
@@ -4827,6 +4907,15 @@ public final class AutoMinerEngine {
          }
 
          state = State.AVOIDING;
+         if (firstSeed == null) {
+            // Nigdzie nie ma przejścia. Próbuje dalej, ale nie kręci się w miejscu.
+            detail = "szukam przejścia";
+            nextRotateDirTick = tickCounter + 10L;
+            aimActive = false;
+            releaseMovementKeys(client);
+            return;
+         }
+
          detail = "zmiana kierunku → " + directionLabel(tunnelDir);
          aimAngles(tunnelDir.getPositiveHorizontalDegrees(), activeEffLevel >= 6 ? 26.5F : 8.0F, 22.0F, 620.0F);
          if (tunnelDir != prevDir && tickCounter - lastRotateNotifyTick >= 60L) {
@@ -5207,8 +5296,9 @@ public final class AutoMinerEngine {
       boolean ahead2Clear = safeCount >= 2
          && isPassable(world, safeCols[1], world.getBlockState(safeCols[1]))
          && isPassable(world, safeCols[1].up(), world.getBlockState(safeCols[1].up()));
-      boolean activeFallingNow = hasFallingColumnAt(world, ahead1);
       boolean holdingFallingPile = ahead1.equals(fallingPileCol) && tickCounter <= fallingPileHoldUntilTick;
+      // Żwir w suficie, który nie spada, nie przeszkadza przejść.
+      boolean activeFallingNow = ahead1Clear ? isPileFalling(world, ahead1) : hasFallingColumnAt(world, ahead1);
       if (activeFallingNow || holdingFallingPile) {
          if (activeFallingNow || hasFallingBlockAbove(world, ahead1)) {
             float steadyYawSand = computeSteadyTunnelYaw(player, feet);
@@ -5519,7 +5609,11 @@ public final class AutoMinerEngine {
                steerTo(client, player, next.getX() + 0.5, next.getZ() + 0.5, true);
             } else if (manhattanHoriz == 1 && dy >= -3 && dy <= 1 && canStepBetween(world, feet, next, config)) {
                BlockPos blockToMine = findNextStepBlockToClear(world, feet, next);
-               if (blockToMine == null) {
+               if (blockToMine == null && isPileFalling(world, next) && !isPileFalling(world, feet)) {
+                  cancelMining(client);
+                  releaseMovementKeys(client);
+                  gazeAlongPath(player, world);
+               } else if (blockToMine == null) {
                   cornerRecenterTicks = 0;
                   cornerRecenterBlock = null;
                   if (!next.equals(lastWalkStep)) {
@@ -6242,6 +6336,11 @@ public final class AutoMinerEngine {
          return leadTo;
       }
 
+      if (current != null && path.size() <= 3 && isPathValidForTarget(world, player.getBlockPos(), path, current, AutoMinerClient.getConfig())) {
+         // Już prawie doszedł, więc nie zmienia zdania.
+         return current;
+      }
+
       for (BlockPos pos : veinQueue) {
          if (isOreInReach(world, player, eye, pos)) {
             if (pos.equals(current)) {
@@ -6527,6 +6626,16 @@ public final class AutoMinerEngine {
          if (!isPassable(world, p, world.getBlockState(p))) {
             cost += Pickaxe.cost(world, p);
          }
+      }
+
+      // Żwir nad wykopanym miejscem też spadnie i trzeba go będzie odkopać.
+      for (int i = 1; cost > 0.0 && i <= 12; i++) {
+         BlockPos pile = new BlockPos(next.getX(), top + i, next.getZ());
+         if (!(world.getBlockState(pile).getBlock() instanceof FallingBlock)) {
+            break;
+         }
+
+         cost += Pickaxe.cost(world, pile);
       }
 
       return cost;
@@ -6942,6 +7051,10 @@ public final class AutoMinerEngine {
          BlockState feetState = world.getBlockState(feetPos);
          BlockState headState = world.getBlockState(headPos);
          boolean ignoreWater = waterEscapeTicks > 0;
+         if (MobGuard.isCreeperNear(feetPos) || tickCounter > pilesAllowedUntil && isTallPile(world, feetPos)) {
+            return false;
+         }
+
          if (!isDangerousBlock(feetState) || ignoreWater && isHarmlessWater(feetState)) {
             if (!isDangerousBlock(headState) || ignoreWater && isHarmlessWater(headState)) {
                if (!isPassable(world, feetPos, feetState) && (!ignoreWater || !isHarmlessWater(feetState)) && !isSafeToBreak(world, feetPos, config)) {
@@ -7061,6 +7174,83 @@ public final class AutoMinerEngine {
       return player != null
          && (player.getEntityWorld().getFluidState(player.getBlockPos()).isStill()
             || player.getEntityWorld().getFluidState(player.getBlockPos().up()).isStill());
+   }
+
+   /** Wysoki słup żwiru nad blokiem do wykopania: spadnie cały, więc obejść go jest szybciej niż odkopywać. */
+   private static boolean isTallPile(World world, BlockPos feet) {
+      if (isPassable(world, feet, world.getBlockState(feet)) && isPassable(world, feet.up(), world.getBlockState(feet.up()))) {
+         return false;
+      }
+
+      int ticks = 0;
+      for (int i = 0; i <= 12 && ticks <= 45; i++) {
+         BlockPos p = feet.up(i);
+         if (world.getBlockState(p).getBlock() instanceof FallingBlock) {
+            ticks += Pickaxe.ticks(world, p);
+         } else if (i > 1) {
+            break;
+         }
+      }
+
+      return ticks > 45;
+   }
+
+   /** Żwir albo piasek właśnie tu spada lub zaraz spadnie. Wejście pod niego to duszenie się. */
+   private static boolean isPileFalling(World world, BlockPos cell) {
+      if (fallingPileCol != null && tickCounter <= fallingPileHoldUntilTick && fallingPileCol.getX() == cell.getX() && fallingPileCol.getZ() == cell.getZ()) {
+         return true;
+      }
+
+      Box col = new Box(cell.getX(), cell.getY(), cell.getZ(), cell.getX() + 1.0, cell.getY() + 12.0, cell.getZ() + 1.0);
+      return !world.getEntitiesByClass(FallingBlockEntity.class, col, e -> !e.isRemoved()).isEmpty();
+   }
+
+   /** Głowa w żwirze: bot wychodzi obok i stamtąd go odkopuje. Kopiąc od środka, dusiłby się, dopóki cały nie spadnie. */
+   private static boolean stepOutOfPile(MinecraftClient client, ClientPlayerEntity player, ClientWorld world, AutoMinerConfig config) {
+      double eyeY = player.getEyeY();
+      boolean buried = false;
+      for (int i = 0; i < 4; i++) {
+         BlockPos p = BlockPos.ofFloored(player.getX() + ((i & 1) == 0 ? -0.26 : 0.26), eyeY, player.getZ() + ((i & 2) == 0 ? -0.26 : 0.26));
+         buried |= world.getBlockState(p).getBlock() instanceof FallingBlock;
+      }
+
+      if (!buried) {
+         return false;
+      }
+
+      BlockPos feet = player.getBlockPos();
+      BlockPos best = null;
+      double bestDist = Double.MAX_VALUE;
+      if (!hasFallingColumnAt(world, feet)) {
+         best = feet;
+      } else {
+         for (Direction dir : HORIZONTAL_DIRS) {
+            BlockPos side = feet.offset(dir);
+            double dist = player.squaredDistanceTo(side.getX() + 0.5, player.getY(), side.getZ() + 0.5);
+            for (int dy = 0; dy >= -2; dy--) {
+               BlockPos next = side.up(dy);
+               if (dist < bestDist
+                  && canStepBetween(world, feet, next, config)
+                  && countBlocksToBreakForStep(world, feet, next) == 0
+                  && !hasFallingColumnAt(world, next)) {
+                  best = next;
+                  bestDist = dist;
+                  break;
+               }
+            }
+         }
+      }
+
+      if (best == null) {
+         return false;
+      }
+
+      cancelMining(client);
+      path.clear();
+      state = State.AVOIDING;
+      detail = "wychodzę spod żwiru";
+      steerTo(client, player, best.getX() + 0.5, best.getZ() + 0.5, false);
+      return true;
    }
 
    private static boolean hasFallingBlockAbove(World world, BlockPos col) {
@@ -7522,7 +7712,13 @@ public final class AutoMinerEngine {
 
          BlockPos block = step.equals(prev) ? null : findNextStepBlockToClear(world, prev, step);
          if (block != null) {
-            aimToward(player, nearestPointTo(player, eye, new Box(block)), 12.0F, 320.0F);
+            Vec3d point = nearestPointTo(player, eye, new Box(block));
+            aimToward(player, point, 12.0F, 320.0F);
+            if (Math.hypot(point.x - eye.x, point.z - eye.z) < 0.7) {
+               // Blok jest prawie pod nogami albo nad głową. Obrót w bok nic tu nie daje, a wygląda jak kręcenie się.
+               aimTargetYaw = player.getYaw();
+            }
+
             return;
          }
 

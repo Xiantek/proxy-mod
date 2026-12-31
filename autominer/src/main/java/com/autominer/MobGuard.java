@@ -162,7 +162,8 @@ final class MobGuard {
       AutoMinerEngine.beginDefense(client, foe.getType().getName().getString());
       double fuse = fuseLeft(foe);
       boolean exploding = fuse < Double.MAX_VALUE;
-      if (exploding && fuse <= 12.0 + 2.0 * pingTicks(player) && blastDamage(player, foe, target.dist) > player.getHealth() - minHealthAfterBlast(config)) {
+      // Ping liczy się raz (tam i z powrotem). Większy zapas wyrzucał z gry, choć bot zdążyłby odejść.
+      if (exploding && fuse <= 10.0 + pingTicks(player) && blastDamage(player, foe, target.dist) > player.getHealth() - minHealthAfterBlast(config)) {
          AutoMinerEngine.disconnectNow(client, "[AutoMiner] Wybuch tuż obok, nie było gdzie uciec");
          return true;
       }

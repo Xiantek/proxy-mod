@@ -270,8 +270,6 @@ public final class AutoMinerEngine {
    private static BlockPos leadFor = null;
    private static BlockPos leadTo = null;
    private static long lastBreakTick = -100L;
-   private static BlockPos clickedPos = null;
-   private static long clickedTick = -100L;
    private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger("AutoMiner");
    private static int failures = 0;
    private static long lastFailureTick = -10000L;
@@ -5983,11 +5981,10 @@ public final class AutoMinerEngine {
                      miningOreType = hitIsOre ? OreType.fromBlock(hitState.getBlock()) : null;
                      miningWasFalling = hitState.getBlock() instanceof FallingBlock;
                      miningWasOutlineSoft = hitOutlineSoft;
-                     clickNext(client, bhr);
                      if (client.currentScreen == null && client.mouse.isCursorLocked()) {
-                        // Kliknięcie w pustkę blokuje kopanie na pół sekundy, chyba że puści się przycisk.
-                        boolean missed = tickCounter == clickedTick + 1L && client.interactionManager != null && !client.interactionManager.isBreakingBlock();
-                        client.options.attackKey.setPressed(!missed);
+                        // Tylko trzymanie przycisku, bez klikania w następny blok. Kliknięcie w przerwie między blokami
+                        // serwer potrafi odrzucić, a wtedy blok wraca i trzeba go kopać drugi raz.
+                        client.options.attackKey.setPressed(true);
                      } else if (client.interactionManager != null) {
                         client.options.attackKey.setPressed(false);
                         if (client.interactionManager.updateBlockBreakingProgress(hitPos, bhr.getSide())) {
@@ -6115,8 +6112,6 @@ public final class AutoMinerEngine {
       if (miningHitTicks > 1) {
          lastBreakTick = tickCounter;
       }
-
-      clickedPos = null;
 
       antiXrayWatch.put(immutable, tickCounter + 22L);
       tempBlocked.keySet().removeIf(p -> p.getSquaredDistance(immutable) <= 12.0);
@@ -7256,24 +7251,6 @@ public final class AutoMinerEngine {
          && hit.getType() == Type.BLOCK
          && isSafeToBreak(world, hit.getBlockPos(), config)) {
          client.options.attackKey.setPressed(true);
-      }
-   }
-
-   /**
-    * Kliknięcie w następny blok zamiast samego trzymania przycisku. Gra zaczyna go wtedy niszczyć od razu
-    * po przerwie, a nie tick później. To zwykłe kliknięcie gracza, przerwa zostaje cała.
-    */
-   private static void clickNext(MinecraftClient client, BlockHitResult hit) {
-      if (hit.getBlockPos().equals(clickedPos) || tickCounter - lastBreakTick > 5L) {
-         return;
-      }
-
-      clickedPos = hit.getBlockPos().toImmutable();
-      clickedTick = tickCounter;
-      if (client.currentScreen == null) {
-         net.minecraft.client.option.KeyBinding.onKeyPressed(net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper.getBoundKeyOf(client.options.attackKey));
-      } else if (client.interactionManager != null) {
-         client.interactionManager.attackBlock(hit.getBlockPos(), hit.getSide());
       }
    }
 

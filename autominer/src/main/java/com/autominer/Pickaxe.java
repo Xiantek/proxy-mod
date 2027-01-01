@@ -67,7 +67,11 @@ final class Pickaxe {
    }
 
    static double cost(World world, BlockPos pos) {
-      return ticks(world, pos) / STEP_TICKS * 0.65;
+      return cost(ticks(world, pos));
+   }
+
+   static double cost(int ticks) {
+      return ticks / STEP_TICKS * 0.65;
    }
 
    static boolean isInstant(World world, BlockPos pos) {

@@ -180,6 +180,10 @@ public final class AutoMinerEngine {
    private static final Map<BlockPos, Long> antiXrayWatch = new HashMap<>();
    private static final Map<BlockPos, Integer> breakAttemptCount = new HashMap<>();
    private static final Map<BlockPos, Long> breakAttemptExpiry = new HashMap<>();
+   /** Blok, który serwer przywrócił, i do kiedy bot stoi przy nim cofnięty. */
+   private static BlockPos returnedPos = null;
+   private static final Map<BlockPos, Integer> returnedSeen = new HashMap<>();
+   private static long returnedUntil = 0L;
    private static final Map<Direction, Long> recentFailedDirs = new HashMap<>();
    private static final ArrayDeque<BlockPos> path = new ArrayDeque<>();
    private static Direction borderBlockedDir = null;
@@ -633,6 +637,9 @@ public final class AutoMinerEngine {
          pendingDropZoneBornTick.clear();
          antiXrayWatch.clear();
          breakAttemptCount.clear();
+         returnedSeen.clear();
+         returnedPos = null;
+         returnedUntil = 0L;
          breakAttemptExpiry.clear();
          recentFailedDirs.clear();
          borderBlockedDir = null;
@@ -777,6 +784,9 @@ public final class AutoMinerEngine {
       pendingDropZoneBornTick.clear();
       antiXrayWatch.clear();
       breakAttemptCount.clear();
+      returnedSeen.clear();
+      returnedPos = null;
+      returnedUntil = 0L;
       breakAttemptExpiry.clear();
       recentFailedDirs.clear();
       borderBlockedDir = null;
@@ -935,6 +945,9 @@ public final class AutoMinerEngine {
       pendingDropZoneBornTick.clear();
       antiXrayWatch.clear();
       breakAttemptCount.clear();
+      returnedSeen.clear();
+      returnedPos = null;
+      returnedUntil = 0L;
       breakAttemptExpiry.clear();
       recentFailedDirs.clear();
       borderBlockedDir = null;
@@ -1202,6 +1215,10 @@ public final class AutoMinerEngine {
 
                         checkGlobalStuckBubble(client, player, world, config);
                         dropWallLeanActive = false;
+                        if (waitForServer(client, player, world)) {
+                           return;
+                        }
+
                         if (recenterTicks > 0) {
                            recenterTicks--;
                            BlockPos feet = player.getBlockPos();
@@ -1238,7 +1255,7 @@ public final class AutoMinerEngine {
                                        releaseMoveAndAttack(client);
                                        BlockPos cell = player.getBlockPos();
                                        BlockPos under = new BlockPos(dropSpawnWaitPos.getX(), cell.getY(), dropSpawnWaitPos.getZ());
-                                       if (canStepBetween(world, cell, under, config) && countBlocksToBreakForStep(world, cell, under) == 0 && !hasFallingColumnAt(world, under)) {
+                                       if (canStepBetween(world, cell, under, config) && countBlocksToBreakForStep(world, cell, under) == 0 && !isPileFalling(world, under)) {
                                           steerTo(client, player, under.getX() + 0.5, under.getZ() + 0.5, true);
                                        }
 
@@ -1582,6 +1599,9 @@ public final class AutoMinerEngine {
       pendingDropZoneBornTick.clear();
       antiXrayWatch.clear();
       breakAttemptCount.clear();
+      returnedSeen.clear();
+      returnedPos = null;
+      returnedUntil = 0L;
       breakAttemptExpiry.clear();
       recentFailedDirs.clear();
       borderBlockedDir = null;
@@ -5296,42 +5316,35 @@ public final class AutoMinerEngine {
       boolean ahead2Clear = safeCount >= 2
          && isPassable(world, safeCols[1], world.getBlockState(safeCols[1]))
          && isPassable(world, safeCols[1].up(), world.getBlockState(safeCols[1].up()));
-      boolean holdingFallingPile = ahead1.equals(fallingPileCol) && tickCounter <= fallingPileHoldUntilTick;
-      // Żwir w suficie, który nie spada, nie przeszkadza przejść.
-      boolean activeFallingNow = ahead1Clear ? isPileFalling(world, ahead1) : hasFallingColumnAt(world, ahead1);
-      if (activeFallingNow || holdingFallingPile) {
-         if (activeFallingNow || hasFallingBlockAbove(world, ahead1)) {
-            float steadyYawSand = computeSteadyTunnelYaw(player, feet);
-            BlockPos sandTarget = null;
-            if (!ahead1FeetClear && isSafeToBreak(world, ahead1, config)) {
-               sandTarget = ahead1;
-            } else if (!ahead1HeadClear && isSafeToBreak(world, ahead1.up(), config)) {
-               sandTarget = ahead1.up();
-            }
-
-            client.options.backKey.setPressed(false);
-            client.options.leftKey.setPressed(false);
-            client.options.rightKey.setPressed(false);
-            client.options.jumpKey.setPressed(false);
-            client.options.sneakKey.setPressed(false);
-            client.options.sprintKey.setPressed(false);
-            double distToSand = forwardDistanceToCenter(player, ahead1, tunnelDir);
-            float sandYawErr = Math.abs(MathHelper.wrapDegrees(steadyYawSand - player.getYaw()));
-            client.options.forwardKey.setPressed(distToSand > 0.72 && sandYawErr < 25.0F && ahead1Clear);
-            moveYaw = tunnelDir.getPositiveHorizontalDegrees();
-            if (sandTarget != null) {
-               Vec3d calmSandPt = new Vec3d(ahead1.getX() + 0.5, sandTarget.equals(ahead1) ? ahead1.getY() + 0.62 : ahead1.getY() + 1.2, ahead1.getZ() + 0.5);
-               mineBlock(client, player, world, sandTarget, calmSandPt, config, false, safeCols, safeCount, false);
-            } else {
-               cancelMining(client);
-               aimAngles(steadyYawSand, 22.0F, 10.0F, 240.0F);
-            }
-
-            return;
+      // Żwir, który po wykopaniu nie spadnie, to zwykły blok i nie ma na co czekać.
+      if (isPileFalling(world, ahead1) || collapseTicks(world, ahead1.up()) > 0) {
+         float steadyYawSand = computeSteadyTunnelYaw(player, feet);
+         BlockPos sandTarget = null;
+         if (!ahead1FeetClear && isSafeToBreak(world, ahead1, config)) {
+            sandTarget = ahead1;
+         } else if (!ahead1HeadClear && isSafeToBreak(world, ahead1.up(), config)) {
+            sandTarget = ahead1.up();
          }
 
-         fallingPileCol = null;
-         fallingPileHoldUntilTick = 0L;
+         client.options.backKey.setPressed(false);
+         client.options.leftKey.setPressed(false);
+         client.options.rightKey.setPressed(false);
+         client.options.jumpKey.setPressed(false);
+         client.options.sneakKey.setPressed(false);
+         client.options.sprintKey.setPressed(false);
+         double distToSand = forwardDistanceToCenter(player, ahead1, tunnelDir);
+         float sandYawErr = Math.abs(MathHelper.wrapDegrees(steadyYawSand - player.getYaw()));
+         client.options.forwardKey.setPressed(distToSand > 0.72 && sandYawErr < 25.0F && ahead1Clear);
+         moveYaw = tunnelDir.getPositiveHorizontalDegrees();
+         if (sandTarget != null) {
+            Vec3d calmSandPt = new Vec3d(ahead1.getX() + 0.5, sandTarget.equals(ahead1) ? ahead1.getY() + 0.62 : ahead1.getY() + 1.2, ahead1.getZ() + 0.5);
+            mineBlock(client, player, world, sandTarget, calmSandPt, config, false, safeCols, safeCount, false);
+         } else {
+            cancelMining(client);
+            aimAngles(steadyYawSand, 22.0F, 10.0F, 240.0F);
+         }
+
+         return;
       }
 
       Vec3d eye = player.getEyePos();
@@ -6166,6 +6179,38 @@ public final class AutoMinerEngine {
       }
    }
 
+   /**
+    * Serwer nie uznał wykopania i blok wrócił. Bot odsuwa się o pół kroku i chwilę czeka. Wchodząc w ten blok,
+    * byłby ciągle cofany, serwer odrzucałby kolejne próby i wyglądałoby to jak teren chroniony.
+    */
+   private static boolean waitForServer(MinecraftClient client, ClientPlayerEntity player, ClientWorld world) {
+      if (tickCounter > returnedUntil + 12L) {
+         returnedPos = null;
+         for (Entry<BlockPos, Integer> tried : breakAttemptCount.entrySet()) {
+            BlockPos p = tried.getKey();
+            BlockState st = world.getBlockState(p);
+            if (tried.getValue() > returnedSeen.getOrDefault(p, 0)
+               && player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(p)) < 9.0 && !isPassable(world, p, st) && !(st.getBlock() instanceof FallingBlock)) {
+               returnedPos = p;
+               returnedSeen.put(p, tried.getValue());
+               returnedUntil = tickCounter + 5L;
+               break;
+            }
+         }
+      }
+
+      if (returnedPos == null || tickCounter > returnedUntil) {
+         return false;
+      }
+
+      BlockPos feet = player.getBlockPos();
+      double x = feet.getX() + 0.5 - 0.15 * Integer.signum(returnedPos.getX() - feet.getX());
+      double z = feet.getZ() + 0.5 - 0.15 * Integer.signum(returnedPos.getZ() - feet.getZ());
+      cancelMining(client);
+      steerTo(client, player, x, z, true);
+      return true;
+   }
+
    private static void onBlockBroken(
       ClientWorld world,
       ClientPlayerEntity player,
@@ -6178,10 +6223,14 @@ public final class AutoMinerEngine {
       int curNonJunkCount
    ) {
       BlockPos immutable = pos.toImmutable();
-      boolean gravityPile = wasFalling
-         || world.getBlockState(immutable.up()).getBlock() instanceof FallingBlock
-         || world.getBlockState(immutable.up(2)).getBlock() instanceof FallingBlock;
-      if (gravityPile && player != null) {
+      boolean above = world.getBlockState(immutable.up()).getBlock() instanceof FallingBlock;
+      boolean gravityPile = wasFalling || above;
+      // Reszta słupa może być jeszcze w powietrzu, więc po wykopaniu spadłego bloku też chwilę czeka.
+      boolean sameCol = fallingPileCol != null
+         && fallingPileCol.getX() == immutable.getX()
+         && fallingPileCol.getZ() == immutable.getZ()
+         && tickCounter - fallingPileHoldUntilTick < 40L;
+      if (player != null && (above || wasFalling && sameCol)) {
          fallingPileCol = new BlockPos(immutable.getX(), player.getBlockPos().getY(), immutable.getZ());
          fallingPileHoldUntilTick = tickCounter + 10L;
       }
@@ -6628,17 +6677,8 @@ public final class AutoMinerEngine {
          }
       }
 
-      // Żwir nad wykopanym miejscem też spadnie i trzeba go będzie odkopać.
-      for (int i = 1; cost > 0.0 && i <= 12; i++) {
-         BlockPos pile = new BlockPos(next.getX(), top + i, next.getZ());
-         if (!(world.getBlockState(pile).getBlock() instanceof FallingBlock)) {
-            break;
-         }
-
-         cost += Pickaxe.cost(world, pile);
-      }
-
-      return cost;
+      // Jeśli po wykopaniu coś spadnie z góry, to też trzeba będzie odkopać.
+      return cost + Pickaxe.cost(collapseTicks(world, new BlockPos(next.getX(), top, next.getZ())));
    }
 
    static int countBlocksToBreakForStep(World world, BlockPos feet, BlockPos next) {
@@ -7176,19 +7216,38 @@ public final class AutoMinerEngine {
             || player.getEntityWorld().getFluidState(player.getBlockPos().up()).isStill());
    }
 
-   /** Wysoki słup żwiru nad blokiem do wykopania: spadnie cały, więc obejść go jest szybciej niż odkopywać. */
-   private static boolean isTallPile(World world, BlockPos feet) {
-      if (isPassable(world, feet, world.getBlockState(feet)) && isPassable(world, feet.up(), world.getBlockState(feet.up()))) {
-         return false;
+   /**
+    * Ile tików odkopywania spadnie z góry, gdy bot wykopie ten blok. 0: nic się nie zapadnie, bo nad blokiem
+    * jest kamień albo powietrze. Żwir, który wisi nad pustym miejscem, spada dopiero, gdy coś zmieni się tuż obok niego.
+    */
+   private static int collapseTicks(World world, BlockPos top) {
+      if (isPassable(world, top, world.getBlockState(top))) {
+         return 0;
       }
 
       int ticks = 0;
-      for (int i = 0; i <= 12 && ticks <= 45; i++) {
-         BlockPos p = feet.up(i);
+      for (int i = 1; i <= 12; i++) {
+         BlockPos p = top.up(i);
+         if (!(world.getBlockState(p).getBlock() instanceof FallingBlock)) {
+            break;
+         }
+
+         ticks += Pickaxe.ticks(world, p);
+      }
+
+      return ticks;
+   }
+
+   /** Przejście tędy zawali wysoki słup żwiru, więc obejść go jest szybciej niż odkopywać. */
+   private static boolean isTallPile(World world, BlockPos feet) {
+      int ticks = collapseTicks(world, feet.up());
+      if (ticks == 0) {
+         return false;
+      }
+
+      for (BlockPos p : new BlockPos[]{feet, feet.up()}) {
          if (world.getBlockState(p).getBlock() instanceof FallingBlock) {
             ticks += Pickaxe.ticks(world, p);
-         } else if (i > 1) {
-            break;
          }
       }
 
@@ -7221,7 +7280,9 @@ public final class AutoMinerEngine {
       BlockPos feet = player.getBlockPos();
       BlockPos best = null;
       double bestDist = Double.MAX_VALUE;
-      if (!hasFallingColumnAt(world, feet)) {
+      if (!isPileFalling(world, feet)
+         && !(world.getBlockState(feet).getBlock() instanceof FallingBlock)
+         && !(world.getBlockState(feet.up()).getBlock() instanceof FallingBlock)) {
          best = feet;
       } else {
          for (Direction dir : HORIZONTAL_DIRS) {
@@ -7232,7 +7293,7 @@ public final class AutoMinerEngine {
                if (dist < bestDist
                   && canStepBetween(world, feet, next, config)
                   && countBlocksToBreakForStep(world, feet, next) == 0
-                  && !hasFallingColumnAt(world, next)) {
+                  && !isPileFalling(world, next)) {
                   best = next;
                   bestDist = dist;
                   break;
@@ -7251,25 +7312,6 @@ public final class AutoMinerEngine {
       detail = "wychodzę spod żwiru";
       steerTo(client, player, best.getX() + 0.5, best.getZ() + 0.5, false);
       return true;
-   }
-
-   private static boolean hasFallingBlockAbove(World world, BlockPos col) {
-      for (int dy = 0; dy <= 3; dy++) {
-         if (world.getBlockState(col.up(dy)).getBlock() instanceof FallingBlock) {
-            return true;
-         }
-      }
-
-      return false;
-   }
-
-   private static boolean hasFallingColumnAt(World world, BlockPos col) {
-      if (hasFallingBlockAbove(world, col)) {
-         return true;
-      } else {
-         Box colBox = new Box(col.getX(), col.getY(), col.getZ(), col.getX() + 1.0, col.getY() + 4.5, col.getZ() + 1.0);
-         return !world.getEntitiesByClass(FallingBlockEntity.class, colBox, e -> !e.isRemoved()).isEmpty();
-      }
    }
 
    private static boolean isFluidHazard(BlockState state, boolean ignoreWater) {
@@ -7797,6 +7839,7 @@ public final class AutoMinerEngine {
                Entry<BlockPos, Long> e = it.next();
                if (e.getValue() <= tickCounter) {
                   breakAttemptCount.remove(e.getKey());
+                  returnedSeen.remove(e.getKey());
                   it.remove();
                }
             }

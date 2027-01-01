@@ -186,6 +186,10 @@ public final class AutoMinerEngine {
    private static final Set<BlockPos> mayBreak = new HashSet<>();
    private static final Map<BlockPos, Integer> returnedSeen = new HashMap<>();
    private static long returnedUntil = 0L;
+   private static int airTicks = 0;
+   private static BlockPos aheadFrom = null;
+   private static long aheadUntil = 0L;
+   private static final List<BlockPos> aheadSteps = new ArrayList<>();
    private static final Map<Direction, Long> recentFailedDirs = new HashMap<>();
    private static final ArrayDeque<BlockPos> path = new ArrayDeque<>();
    private static Direction borderBlockedDir = null;
@@ -1102,6 +1106,7 @@ public final class AutoMinerEngine {
 
    public static void tick(MinecraftClient client) {
       tickCounter++;
+      airTicks = client.player == null || client.player.isOnGround() ? 0 : airTicks + 1;
       forgetChecks();
       ClientPlayerEntity player = client.player;
       ClientWorld world = client.world;
@@ -4024,6 +4029,11 @@ public final class AutoMinerEngine {
       }
    }
 
+   private static boolean isMuchCloser(ClientPlayerEntity player, ItemEntity near, ItemEntity far) {
+      double nearDist = Math.sqrt(player.squaredDistanceTo(near));
+      return nearDist <= 2.5 && Math.abs(near.getY() - player.getY()) <= 2.0 && Math.sqrt(player.squaredDistanceTo(far)) > nearDist + 2.0;
+   }
+
    private static boolean handleCollectDrops(MinecraftClient client, ClientPlayerEntity player, ClientWorld world, AutoMinerConfig config, double maxHorizRange) {
       if (!config.collectOreDrops) {
          resetActiveDropState();
@@ -4103,7 +4113,9 @@ public final class AutoMinerEngine {
 
          candidates.sort(Comparator.comparingDouble(player::squaredDistanceTo));
          if (lockedActive != null) {
-            candidates.add(0, lockedActive);
+            // Świeżo wykopana rzecz leży tuż obok, a wybrana daleko: najpierw bliska, żeby po nią nie wracać.
+            boolean closerFirst = !candidates.isEmpty() && isMuchCloser(player, candidates.get(0), lockedActive);
+            candidates.add(closerFirst ? 1 : 0, lockedActive);
          }
 
          if (candidates.isEmpty()) {
@@ -4148,6 +4160,7 @@ public final class AutoMinerEngine {
                         cancelMining(client);
                         releaseMovementKeys(client);
                         aimActive = false;
+                        workAhead(client, player, world, config, feet, dropBlock);
                         return true;
                      }
 
@@ -4239,6 +4252,7 @@ public final class AutoMinerEngine {
                         }
 
                         steerTo(client, player, nearestDrop.getX(), nearestDrop.getZ(), true);
+                        workAhead(client, player, world, config, isSafeStandPos(world, dropSameY, config) ? dropSameY : feet, dropBlock);
                         return true;
                      }
 
@@ -4253,6 +4267,7 @@ public final class AutoMinerEngine {
                         dropPathFailTicks = 0;
                         dropLeanTicks++;
                         performSafeEdgeLeanPickup(client, player, feet, nearestDrop, dyDrop);
+                        workAhead(client, player, world, config, feet, dropBlock);
                         return true;
                      }
 
@@ -4349,6 +4364,78 @@ public final class AutoMinerEngine {
       }
 
       return null;
+   }
+
+   /**
+    * Świeżego przedmiotu nie da się podnieść przez pół sekundy. Kilofem, od którego bloki pękają od razu, bot
+    * kopie w tym czasie początek dalszej drogi.
+    */
+   private static void workAhead(
+      MinecraftClient client, ClientPlayerEntity player, ClientWorld world, AutoMinerConfig config, BlockPos cell, BlockPos drop
+   ) {
+      if (Pickaxe.level() < 10) {
+         return;
+      }
+
+      if (!cell.equals(aheadFrom) || tickCounter >= aheadUntil) {
+         aheadFrom = cell.toImmutable();
+         aheadUntil = tickCounter + 12L;
+         aheadSteps.clear();
+         BlockPos ore = null;
+         double best = Double.MAX_VALUE;
+         for (BlockPos pos : veinQueue) {
+            double score = Math.sqrt(pos.getSquaredDistance(cell)) + orePlanBias(cell, pos);
+            if (score < best && !isTempBlocked(pos)) {
+               best = score;
+               ore = pos;
+            }
+         }
+
+         if (ore != null) {
+            List<BlockPos> steps = findSafePathToOre(world, cell, ore, config, true);
+            if (steps != null) {
+               aheadSteps.addAll(steps);
+            }
+         } else if (cell.getY() == baseY) {
+            aheadSteps.add(cell.offset(tunnelDir));
+            aheadSteps.add(cell.offset(tunnelDir, 2));
+         }
+      }
+
+      Vec3d eye = player.getEyePos();
+      BlockPos prev = cell;
+      int i = 0;
+      for (BlockPos step : aheadSteps) {
+         if (step.equals(prev)) {
+            continue;
+         }
+
+         if (++i > 3 || !canStepBetween(world, prev, step, config)) {
+            return;
+         }
+
+         BlockPos block = findNextStepBlockToClear(world, prev, step);
+         if (block != null) {
+            if (block.equals(drop.down()) || !isSafeToBreak(world, block, config) || collapseTicks(world, block) > 0) {
+               return;
+            }
+
+            if (Math.abs(MathHelper.wrapDegrees(yawTo(player, block.getX() + 0.5, block.getZ() + 0.5) - player.getYaw())) > 80.0F) {
+               return;
+            }
+
+            VisibleAim vis = findVisibleAimPoint(world, player, eye, block);
+            if (vis != null && Pickaxe.isInstant(world, block) && eye.squaredDistanceTo(vis.aimPoint) <= 18.0) {
+               mineBlock(client, player, world, block, vis.aimPoint, config, config.isTargetOreBlock(world.getBlockState(block).getBlock()), null, 0);
+            } else {
+               aimToward(player, nearestPointTo(player, eye, new Box(block)), 19.0F, 420.0F);
+            }
+
+            return;
+         }
+
+         prev = step;
+      }
    }
 
    private static void performSafeEdgeLeanPickup(MinecraftClient client, ClientPlayerEntity player, BlockPos feet, ItemEntity drop, double dyDrop) {
@@ -5649,7 +5736,14 @@ public final class AutoMinerEngine {
                         && next2.getX() - next.getX() == next.getX() - feet.getX()
                         && next2.getZ() - next.getZ() == next.getZ() - feet.getZ();
                      BlockPos aheadMine = null;
-                     if (straightNext2 && (dy == 0 || player.isOnGround() && next2.getY() - next.getY() == dy)) {
+                     boolean instantTurn = next2 != null
+                        && !straightNext2
+                        && dy == 0
+                        && next2.getY() == next.getY()
+                        && player.isOnGround()
+                        && Pickaxe.level() >= 10
+                        && canStepBetween(world, next, next2, config);
+                     if (instantTurn || straightNext2 && (dy == 0 || player.isOnGround() && next2.getY() - next.getY() == dy)) {
                         BlockPos cand = findNextStepBlockToClear(world, next, next2);
                         if (cand != null
                            && (dy <= 0 || !cand.equals(next.down()))
@@ -5678,8 +5772,8 @@ public final class AutoMinerEngine {
                      steerTo(client, player, next.getX() + 0.5, next.getZ() + 0.5, !straightNext2);
                      boolean next2Clear = straightNext2
                         && next2.getY() == next.getY()
-                        && isPassable(world, next2, world.getBlockState(next2))
-                        && isPassable(world, next2.up(), world.getBlockState(next2.up()));
+                        && isOpenSoon(world, next2, config)
+                        && isOpenSoon(world, next2.up(), config);
                      boolean canSprintPath = config.autoSprint
                         && dy == 0
                         && next2Clear
@@ -7452,8 +7546,10 @@ public final class AutoMinerEngine {
    static void aimAngles(float targetYaw, float targetPitch, float responsiveness, float maxDegPerSec) {
       aimTargetYaw = targetYaw;
       aimTargetPitch = MathHelper.clamp(targetPitch, -90.0F, 90.0F);
-      aimResponsiveness = responsiveness;
-      aimMaxDegPerSec = maxDegPerSec;
+      // Gdy bloki pękają od razu, kopanie jest tak szybkie jak kamera.
+      boolean instant = Pickaxe.level() >= 10;
+      aimResponsiveness = instant ? responsiveness * 2.0F : responsiveness;
+      aimMaxDegPerSec = instant ? maxDegPerSec * 2.6F : maxDegPerSec;
       aimActive = true;
    }
 
@@ -7478,6 +7574,26 @@ public final class AutoMinerEngine {
          : player.raycast(4.5, 1.0F, false);
    }
 
+   /**
+    * W powietrzu kopie się 5 razy wolniej, a po bloku, który nie pękł od razu, gra dolicza przerwę. Szybciej
+    * jest wylądować i zniszczyć go w jeden tick.
+    */
+   private static boolean waitsForGround(ClientWorld world, BlockPos pos) {
+      ClientPlayerEntity player = MinecraftClient.getInstance().player;
+      if (player == null || player.isOnGround() || player.isTouchingWater() || player.isClimbing() || airTicks > 10) {
+         return false;
+      }
+
+      float delta = world.getBlockState(pos).calcBlockBreakingDelta(player, world, pos);
+      return delta < 1.0F && delta * 5.0F >= 1.0F;
+   }
+
+   /** Wolne albo pęknie w jeden tick, zanim bot tam dobiegnie. */
+   private static boolean isOpenSoon(World world, BlockPos pos, AutoMinerConfig config) {
+      return isPassable(world, pos, world.getBlockState(pos))
+         || Pickaxe.level() >= 10 && Pickaxe.isInstant(world, pos) && isSafeToBreak(world, pos, config);
+   }
+
    /** Blok, przez który bot i tak zaraz przejdzie. Podłoga się nie liczy. */
    private static boolean isOnPath(BlockPos pos) {
       int steps = 0;
@@ -7500,6 +7616,10 @@ public final class AutoMinerEngine {
     */
    public static boolean refusesBreak(BlockPos pos) {
       ClientWorld world = MinecraftClient.getInstance().world;
+      if (running && world != null && waitsForGround(world, pos)) {
+         return true;
+      }
+
       return running
          && world != null
          && !mayBreak.contains(pos)
@@ -7797,7 +7917,7 @@ public final class AutoMinerEngine {
          BlockPos block = step.equals(prev) ? null : findNextStepBlockToClear(world, prev, step);
          if (block != null) {
             Vec3d point = nearestPointTo(player, eye, new Box(block));
-            aimToward(player, point, 12.0F, 320.0F);
+            aimToward(player, point, Pickaxe.level() >= 10 ? 20.0F : 12.0F, 320.0F);
             if (Math.hypot(point.x - eye.x, point.z - eye.z) < 0.7) {
                // Blok jest prawie pod nogami albo nad głową. Obrót w bok nic tu nie daje, a wygląda jak kręcenie się.
                aimTargetYaw = player.getYaw();

@@ -131,7 +131,7 @@ Sam kopie tunele i żyły rud w zwykłym Minecrafcie. Kod jest w folderze `autom
 
 1. Zainstaluj [Fabric Loader](https://fabricmc.net/use/installer/) i [Fabric API](https://modrinth.com/mod/fabric-api)
    dla Minecrafta 1.21.11.
-2. Pobierz [`autominer-3.6.5+1.21.11.jar`](download/autominer-3.6.5%2B1.21.11.jar) do folderu `.minecraft/mods`.
+2. Pobierz [`autominer-3.6.6+1.21.11.jar`](download/autominer-3.6.6%2B1.21.11.jar) do folderu `.minecraft/mods`.
    Starszą wersję AutoMinera usuń z tego folderu. Ustawienia zostaną.
 
 ### Użycie

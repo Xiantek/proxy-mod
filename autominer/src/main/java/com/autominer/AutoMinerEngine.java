@@ -182,6 +182,8 @@ public final class AutoMinerEngine {
    private static final Map<BlockPos, Long> breakAttemptExpiry = new HashMap<>();
    /** Blok, który serwer przywrócił, i do kiedy bot stoi przy nim cofnięty. */
    private static BlockPos returnedPos = null;
+   /** Bloki, które bot naprawdę chce teraz wykopać. */
+   private static final Set<BlockPos> mayBreak = new HashSet<>();
    private static final Map<BlockPos, Integer> returnedSeen = new HashMap<>();
    private static long returnedUntil = 0L;
    private static final Map<Direction, Long> recentFailedDirs = new HashMap<>();
@@ -3326,6 +3328,8 @@ public final class AutoMinerEngine {
                if (!okToHit) {
                   client.options.attackKey.setPressed(false);
                } else {
+                  mayBreak.clear();
+                  mayBreak.add(hitPos.toImmutable());
                   if (client.currentScreen == null && client.mouse.isCursorLocked()) {
                      client.options.attackKey.setPressed(true);
                   } else if (client.interactionManager != null) {
@@ -5685,7 +5689,7 @@ public final class AutoMinerEngine {
                      client.options.sprintKey.setPressed(canSprintPath);
                      client.options
                         .jumpKey
-                        .setPressed(dy > 0 && player.isOnGround() && (horizDistToNext <= 1.28 || player.horizontalCollision));
+                        .setPressed(dy > 0 && (player.isOnGround() || player.isTouchingWater()) && (horizDistToNext <= 1.28 || player.horizontalCollision));
                   }
                } else if (!isSafeToBreak(world, blockToMine, config)) {
                   path.clear();
@@ -6088,6 +6092,14 @@ public final class AutoMinerEngine {
                      miningOreType = hitIsOre ? OreType.fromBlock(hitState.getBlock()) : null;
                      miningWasFalling = hitState.getBlock() instanceof FallingBlock;
                      miningWasOutlineSoft = hitOutlineSoft;
+                     mayBreak.clear();
+                     mayBreak.add(pos.toImmutable());
+                     mayBreak.add(hitPos.toImmutable());
+                     for (int i = 0; i < allowedTunnelCount; i++) {
+                        mayBreak.add(allowedTunnelCols[i].toImmutable());
+                        mayBreak.add(allowedTunnelCols[i].up());
+                     }
+
                      if (client.currentScreen == null && client.mouse.isCursorLocked()) {
                         // Tylko trzymanie przycisku, bez klikania w następny blok. Kliknięcie w przerwie między blokami
                         // serwer potrafi odrzucić, a wtedy blok wraca i trzeba go kopać drugi raz.
@@ -7464,6 +7476,36 @@ public final class AutoMinerEngine {
       return client.currentScreen == null && client.crosshairTarget instanceof net.minecraft.util.hit.EntityHitResult entity
          ? entity
          : player.raycast(4.5, 1.0F, false);
+   }
+
+   /** Blok, przez który bot i tak zaraz przejdzie. Podłoga się nie liczy. */
+   private static boolean isOnPath(BlockPos pos) {
+      int steps = 0;
+      for (BlockPos step : path) {
+         if (pos.equals(step.down())) {
+            return false;
+         } else if (pos.equals(step) || pos.equals(step.up())) {
+            return true;
+         } else if (++steps >= 4) {
+            break;
+         }
+      }
+
+      return false;
+   }
+
+   /**
+    * Kamera jedzie także między decyzją bota a ruchem gry, a Eff 10 niszczy blok w jeden tick. Bez tego bot
+    * psułby to, co akurat minie celownik, na przykład podłogę pod schodkiem.
+    */
+   public static boolean refusesBreak(BlockPos pos) {
+      ClientWorld world = MinecraftClient.getInstance().world;
+      return running
+         && world != null
+         && !mayBreak.contains(pos)
+         && !veinQueue.contains(pos)
+         && !(isOnPath(pos) && isSafeToBreak(world, pos, AutoMinerClient.getConfig()))
+         && !isOutlineOnlySoftBlock(world, pos, world.getBlockState(pos));
    }
 
    /**

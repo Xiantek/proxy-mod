@@ -565,7 +565,7 @@ final class MobGuard {
          AutoMinerEngine.releaseMovementKeys(client);
       } else {
          AutoMinerEngine.steerTo(client, player, step.getX() + 0.5, step.getZ() + 0.5, false);
-         client.options.jumpKey.setPressed(step.getY() > player.getBlockPos().getY() && player.isOnGround());
+         client.options.jumpKey.setPressed(step.getY() > player.getBlockPos().getY() && (player.isOnGround() || player.isTouchingWater()));
       }
    }
 

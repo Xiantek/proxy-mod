@@ -5,6 +5,7 @@
 	"client": [
 		"PlayerInventoryAccessor",
 		"MinecraftClientMixin",
+		"InteractionManagerMixin",
 		"BossBarHudAccessor"
 	],
 	"injectors": {

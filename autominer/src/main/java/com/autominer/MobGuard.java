@@ -240,7 +240,7 @@ final class MobGuard {
          lastHit = tick;
       }
 
-      if (hit || exploding || foeMoves && tick - lastHit < 160L || target.dist < closest - 0.4) {
+      if (hit || exploding || foeMoves && tick - lastHit < (foe instanceof CreeperEntity ? 40L : 160L) || target.dist < closest - 0.4) {
          lastProgress = tick;
          progressPos = new Vec3d(foe.getX(), foe.getY(), foe.getZ());
          closest = Math.min(closest, target.dist);
@@ -252,7 +252,8 @@ final class MobGuard {
          return true;
       }
 
-      if (idle > (hunting ? 120L : (isArcher(foe) ? 80L : 30L))) {
+      // Creeper, który krąży z daleka i nie podchodzi, nie może zatrzymać kopania na długo.
+      if (idle > (hunting ? (target.dist > 4.5 ? 30L : 120L) : (isArcher(foe) ? 80L : 30L))) {
          // Stoją i patrzą na siebie, więc bot wraca do pracy. Gdy mob podejdzie albo creeper zacznie syczeć, i tak zareaguje.
          for (Threat t : threats) {
             if (t.entity == foe || t.dist > 2.8 && !isArcher(t.entity) && !(t.entity instanceof CreeperEntity) && !(t.entity instanceof TntEntity)) {

@@ -60,8 +60,11 @@ public class AutoMinerConfig {
    public Integer bestApplied;
    public Set<String> selectedOres = defaultOreIds();
    public Set<String> customBlocks = new LinkedHashSet<>();
+   /** Bloki wskazane przez gracza jako ściana sektora. */
+   public Set<String> barrierBlocks = new LinkedHashSet<>();
    private transient EnumSet<OreType> cachedOreSet;
    private transient Set<Block> cachedCustomBlocks;
+   private transient Set<Block> cachedBarrierBlocks;
 
    /**
     * Ustawienia, z którymi bot kopie najwięcej. Nie zmienia tego, co zależy od gracza: rud, domów, skrzynki
@@ -191,6 +194,10 @@ public class AutoMinerConfig {
          this.customBlocks = new LinkedHashSet<>();
       }
 
+      if (this.barrierBlocks == null) {
+         this.barrierBlocks = new LinkedHashSet<>();
+      }
+
       this.rebuildCache();
    }
 
@@ -215,6 +222,35 @@ public class AutoMinerConfig {
       }
 
       this.cachedCustomBlocks = custom;
+      Set<Block> walls = new HashSet<>();
+      for (String rawId : this.barrierBlocks) {
+         Identifier id = Identifier.tryParse(rawId);
+         if (id != null && Registries.BLOCK.containsId(id)) {
+            walls.add(Registries.BLOCK.get(id));
+         }
+      }
+
+      this.cachedBarrierBlocks = walls;
+   }
+
+   public boolean isBarrierBlock(Block block) {
+      if (this.cachedBarrierBlocks == null) {
+         this.rebuildCache();
+      }
+
+      return this.cachedBarrierBlocks.contains(block);
+   }
+
+   public void addBarrierBlock(Block block) {
+      this.barrierBlocks.add(Registries.BLOCK.getId(block).toString());
+      this.rebuildCache();
+      this.save();
+   }
+
+   public void clearBarrierBlocks() {
+      this.barrierBlocks.clear();
+      this.rebuildCache();
+      this.save();
    }
 
    public boolean isOreSelected(OreType ore) {

@@ -14,6 +14,9 @@ import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
 import net.minecraft.block.BarrelBlock;
 import net.minecraft.block.Block;
 import net.minecraft.block.ChestBlock;
+import net.minecraft.registry.tag.BlockTags;
+import net.minecraft.block.Blocks;
+import net.minecraft.block.BlockState;
 import net.minecraft.block.ShulkerBoxBlock;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.option.KeyBinding;
@@ -96,6 +99,26 @@ public class AutoMinerClient implements ClientModInitializer {
       return "§cNie patrzysz na skrzynkę. Wyceluj w nią z bliska i spróbuj jeszcze raz";
    }
 
+   /** Zapamiętuje blok pod celownikiem jako ścianę sektora. Zwykłej skały nie przyjmuje, bo bot nie miałby gdzie kopać. */
+   static String markBarrier(MinecraftClient client) {
+      if (client.world == null || client.player == null || !(client.crosshairTarget instanceof BlockHitResult hit) || hit.getType() != HitResult.Type.BLOCK) {
+         return "§cNie patrzysz na żaden blok. Wyceluj w ścianę z bliska i spróbuj jeszcze raz";
+      }
+
+      BlockState state = client.world.getBlockState(hit.getBlockPos());
+      String name = state.getBlock().getName().getString();
+      if (state.isIn(BlockTags.PICKAXE_MINEABLE) && state.isIn(BlockTags.OVERWORLD_CARVER_REPLACEABLES)
+         || state.isIn(BlockTags.SHOVEL_MINEABLE)
+         || state.isOf(Blocks.COBBLESTONE)
+         || state.isOf(Blocks.COBBLED_DEEPSLATE)
+         || OreType.fromBlock(state.getBlock()) != null) {
+         return "§c" + name + " to zwykły blok z kopalni, nie ściana sektora";
+      }
+
+      getConfig().addBarrierBlock(state.getBlock());
+      return "§aŚciana sektora: " + name;
+   }
+
    static void say(MinecraftClient client, String text) {
       if (client.player != null) {
          client.player.sendMessage(Text.literal("§b[AutoMiner] " + text), false);
@@ -151,6 +174,11 @@ public class AutoMinerClient implements ClientModInitializer {
             return null;
          }))
          .then(sub("setchest", (c, x) -> markChest(c)))
+         .then(sub("setbarrier", (c, x) -> markBarrier(c)))
+         .then(sub("clearbarrier", (c, x) -> {
+            getConfig().clearBarrierBlocks();
+            return "§eZapomniano wskazane bloki. Ścianę sektora rozpoznaję sam";
+         }))
          .then(sub("clearchest", (c, x) -> {
             getConfig().clearCustomStashChest();
             return "§eZapomniano skrzynkę. Szukam jej sam przy domu";

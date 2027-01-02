@@ -198,6 +198,9 @@ public final class AutoMinerEngine {
    private static boolean sectorEscaping = false;
    private static boolean escapingNationClaim = false;
    private static int sectorEscapeTicks = 0;
+   private static int escapeRoom = 0;
+   private static final int WALL_AHEAD = 8;
+   private static final int WALL_BESIDE = 3;
    private static int sectorClearTicks = 0;
    private static int sectorEscapeTry = 0;
    private static long nextSectorTurnTick = 0L;
@@ -252,6 +255,7 @@ public final class AutoMinerEngine {
    private static final Map<Integer, Integer> dropFailCount = new HashMap<>();
    private static int dropSpawnWaitBaseline = 0;
    private static BlockPos dropSpawnWaitPos = null;
+   private static long dropNearTick = -100L;
    private static int prevTickNonJunkCount = -1;
    private static final float STEADY_TUNNEL_PITCH = 26.5F;
    private static boolean aimActive = false;
@@ -648,6 +652,7 @@ public final class AutoMinerEngine {
          returnedUntil = 0L;
          breakAttemptExpiry.clear();
          recentFailedDirs.clear();
+         Barrier.reset();
          borderBlockedDir = null;
          borderBlockedUntilTick = 0L;
          borderTriggerPos = null;
@@ -795,6 +800,7 @@ public final class AutoMinerEngine {
       returnedUntil = 0L;
       breakAttemptExpiry.clear();
       recentFailedDirs.clear();
+      Barrier.reset();
       borderBlockedDir = null;
       borderBlockedUntilTick = 0L;
       borderTriggerPos = null;
@@ -956,6 +962,7 @@ public final class AutoMinerEngine {
       returnedUntil = 0L;
       breakAttemptExpiry.clear();
       recentFailedDirs.clear();
+      Barrier.reset();
       borderBlockedDir = null;
       borderBlockedUntilTick = 0L;
       borderTriggerPos = null;
@@ -1249,6 +1256,12 @@ public final class AutoMinerEngine {
                         } else {
                            if (!sectorEscaping && (dropSpawnWaitTicks > 0 || antiXrayHoldTicks > 0)) {
                               if (dropSpawnWaitTicks > 0) {
+                                 if (curNonJunkCount > dropSpawnWaitBaseline && tickCounter - dropNearTick <= 2L) {
+                                    // To wpadł przedmiot z poprzedniej rudy, a na ten z ostatniej trzeba jeszcze chwilę poczekać.
+                                    dropSpawnWaitBaseline = curNonJunkCount;
+                                 }
+
+                                 noteDropNear(player, world, config);
                                  boolean gotInInv = curNonJunkCount > dropSpawnWaitBaseline;
                                  boolean dropVisible = config.collectOreDrops && hasFreshDrop(world, config, dropSpawnWaitPos);
                                  if (!gotInInv && !dropVisible && config.collectOreDrops) {
@@ -1611,6 +1624,7 @@ public final class AutoMinerEngine {
       returnedUntil = 0L;
       breakAttemptExpiry.clear();
       recentFailedDirs.clear();
+      Barrier.reset();
       borderBlockedDir = null;
       borderBlockedUntilTick = 0L;
       borderTriggerPos = null;
@@ -3939,6 +3953,13 @@ public final class AutoMinerEngine {
       return false;
    }
 
+   /** Zapamiętuje, że przy nogach leży coś do podniesienia, bo za chwilę samo wpadnie do plecaka. */
+   private static void noteDropNear(ClientPlayerEntity player, ClientWorld world, AutoMinerConfig config) {
+      if (!world.getEntitiesByClass(ItemEntity.class, player.getBoundingBox().expand(2.0), e -> !e.isRemoved() && isValuableOreDrop(e, config)).isEmpty()) {
+         dropNearTick = tickCounter;
+      }
+   }
+
    private static boolean hasFreshDrop(ClientWorld world, AutoMinerConfig config, BlockPos pos) {
       return pos != null
          && !world.getEntitiesByClass(
@@ -3981,11 +4002,33 @@ public final class AutoMinerEngine {
       }
 
       if (nearest.getItemAge() >= 10 && nearestSq <= 4.0) {
-         return true;
+         // Ruda, na którą już patrzy, pęknie za chwilę. Inaczej odwracałby się od niej i zaraz do niej wracał.
+         return !isFinishingOre(world, player);
       }
 
-      // Kilka rud obok siebie zbiera naraz, ale nic nie może leżeć długo ani zostać daleko z tyłu.
-      return !hasOreInReach(world, player) && (waiting || !isOreNear(nearest.getBlockPos(), 5.5));
+      // Kilka rud obok siebie zbiera naraz, ale nic nie może leżeć długo ani zostać daleko z tyłu. Gdy leży bliżej
+      // niż następna ruda, podnosi od razu: inaczej odszedłby kawałek i zaraz zawracał.
+      return !hasOreInReach(world, player)
+         && (waiting || !isOreNear(nearest.getBlockPos(), 5.5) || Math.sqrt(nearestSq) + 0.5 < nextOreDistance(player));
+   }
+
+   private static boolean isFinishingOre(World world, ClientPlayerEntity player) {
+      return miningPos != null
+         && miningWasOre
+         && veinQueue.contains(miningPos)
+         && (miningHitTicks > 0 || aimError(player) < 20.0F)
+         && isOreInReach(world, player, player.getEyePos(), miningPos);
+   }
+
+   private static double nextOreDistance(ClientPlayerEntity player) {
+      double best = Double.MAX_VALUE;
+      for (BlockPos ore : veinQueue) {
+         if (!isTempBlocked(ore)) {
+            best = Math.min(best, Math.sqrt(player.squaredDistanceTo(Vec3d.ofCenter(ore))));
+         }
+      }
+
+      return best;
    }
 
    private static boolean isOreNear(BlockPos from, double range) {
@@ -4089,7 +4132,9 @@ public final class AutoMinerEngine {
          for (ItemEntity item : uniqueItems.values()) {
             if (!isDropIgnored(item.getId()) && canInventoryAcceptItem(player, item.getStack())) {
                BlockPos itemPos = item.getBlockPos();
-               if (!isDangerousBlock(world.getBlockState(itemPos)) && world.getBlockState(itemPos.down()).getFluidState().isEmpty()) {
+               if (!isDangerousBlock(world.getBlockState(itemPos))
+                  && world.getBlockState(itemPos.down()).getFluidState().isEmpty()
+                  && !Barrier.isBeyond(itemPos, WALL_BESIDE)) {
                   boolean isLocked = item.getId() == activeDropEntityId;
                   if (!fullScan) {
                      double dx = item.getX() - player.getX();
@@ -4542,9 +4587,24 @@ public final class AutoMinerEngine {
    private static void handleSectorBorderAndRetreat(MinecraftClient client, ClientPlayerEntity player, ClientWorld world) {
       boolean bossBarSector = isSectorBossBarActive(client);
       boolean nationClaimBar = isNationClaimBossBarActive(client);
-      BlockPos aheadCheck = player.getBlockPos().offset(tunnelDir, 12);
-      boolean nearWorldBorder = !world.getWorldBorder().contains(aheadCheck);
-      boolean inBorderZone = bossBarSector || nearWorldBorder || escapingNationClaim && nationClaimBar;
+      BlockPos here = player.getBlockPos();
+      if (tickCounter % 10L == 0L && Barrier.look(world, here, AutoMinerClient.getConfig(), tickCounter)) {
+         forgetChecks();
+         path.clear();
+         veinQueue.removeIf(AutoMinerEngine::isBeyondBorder);
+         oreMemory.keySet().removeIf(AutoMinerEngine::isBeyondBorder);
+         if (activeOreTarget != null && isBeyondBorder(activeOreTarget)) {
+            activeOreTarget = null;
+         }
+      }
+
+      // Wzdłuż ściany można kopać. Odchodzi dopiero, gdy idzie prosto na nią albo jest tuż obok.
+      Direction wallDir = Barrier.distance(here, tunnelDir) <= WALL_AHEAD ? tunnelDir : Barrier.nearest(here, WALL_BESIDE);
+      if (wallDir == null && sectorEscaping) {
+         wallDir = Barrier.nearest(here, WALL_AHEAD);
+      }
+
+      boolean inBorderZone = bossBarSector || wallDir != null || escapingNationClaim && nationClaimBar;
       if (borderBlockedDir != null && tickCounter > borderBlockedUntilTick) {
          borderBlockedDir = null;
          borderTriggerPos = null;
@@ -4586,7 +4646,7 @@ public final class AutoMinerEngine {
                   case 2 -> tunnelDir.getOpposite();
                   default -> tunnelDir.rotateYCounterclockwise();
                };
-               if (nextEscape == borderBlockedDir) {
+               if (isTowardsBorder(here, nextEscape)) {
                   nextEscape = nextEscape.getOpposite();
                }
 
@@ -4606,9 +4666,16 @@ public final class AutoMinerEngine {
       }
 
       if (inBorderZone && !sectorEscaping && tickCounter >= nextSectorTurnTick) {
-         turnAwayFromBorder(client, bossBarSector ? "sektor na bossbarze" : "granica świata");
+         turnAwayFromBorder(client, wallDir != null ? "ściana sektora" : "sektor na bossbarze", wallDir);
       } else if (sectorEscaping) {
          sectorEscapeTicks++;
+         int room = Barrier.distance(here, tunnelDir.getOpposite());
+         if (room != Integer.MAX_VALUE && room > escapeRoom) {
+            // Idzie w dobrą stronę, tylko w twardej skale trwa to dłużej.
+            escapeRoom = room;
+            sectorEscapeTicks = 0;
+         }
+
          if (inBorderZone) {
             sectorClearTicks = 0;
             detail = (escapingNationClaim ? "uciekam z terenu państwa → " : "uciekam z sektora → ") + directionLabel(tunnelDir);
@@ -4621,7 +4688,7 @@ public final class AutoMinerEngine {
                   case 2 -> tunnelDir.getOpposite();
                   default -> tunnelDir.rotateYCounterclockwise();
                };
-               if (nextEscape == borderBlockedDir) {
+               if (isTowardsBorder(here, nextEscape)) {
                   nextEscape = nextEscape.getOpposite();
                }
 
@@ -4646,8 +4713,12 @@ public final class AutoMinerEngine {
                Direction left = awayFromBorder.rotateYCounterclockwise();
                avoidSideBias = -avoidSideBias;
                Direction chosen = avoidSideBias >= 0 ? right : left;
-               if (chosen == borderBlockedDir) {
+               if (isTowardsBorder(here, chosen)) {
                   chosen = chosen == right ? left : right;
+                  if (isTowardsBorder(here, chosen)) {
+                     // Róg sektora: dalej prosto, od ściany.
+                     chosen = awayFromBorder;
+                  }
                }
 
                tunnelDir = chosen;
@@ -4662,17 +4733,29 @@ public final class AutoMinerEngine {
 
    /** Za zamkniętą granicą nie ma czego szukać, nawet jeśli widać stamtąd rudy. */
    private static boolean isBeyondBorder(BlockPos pos) {
-      return borderBlockedDir != null && borderTriggerPos != null && forwardProgress(borderTriggerPos, pos, borderBlockedDir) >= -1;
+      return Barrier.isBeyond(pos, WALL_BESIDE + 2)
+         || borderBlockedDir != null && borderTriggerPos != null && forwardProgress(borderTriggerPos, pos, borderBlockedDir) >= -1;
+   }
+
+   private static boolean isTowardsBorder(BlockPos feet, Direction dir) {
+      return dir == borderBlockedDir || Barrier.distance(feet, dir) <= 2 * WALL_AHEAD;
    }
 
    private static void turnAwayFromBorder(MinecraftClient client, String reason) {
+      turnAwayFromBorder(client, reason, null);
+   }
+
+   /** {@code wall}: strona, po której stoi ściana. Bez niej granica jest tam, dokąd bot właśnie kopał. */
+   private static void turnAwayFromBorder(MinecraftClient client, String reason, Direction wall) {
       if (!sectorEscaping && tickCounter >= nextSectorTurnTick) {
          oreMemory.clear();
          Bridge.reset();
-         borderBlockedDir = tunnelDir;
+         borderBlockedDir = wall != null ? wall : tunnelDir;
          borderBlockedUntilTick = tickCounter + 1200L;
-         borderTriggerPos = client.player != null ? client.player.getBlockPos().toImmutable() : null;
-         tunnelDir = tunnelDir.getOpposite();
+         // Ścianę pamięta Barrier, razem z miejscem, w którym naprawdę stoi.
+         borderTriggerPos = client.player != null && wall == null ? client.player.getBlockPos().toImmutable() : null;
+         tunnelDir = borderBlockedDir.getOpposite();
+         escapeRoom = 0;
          sectorEscaping = true;
          if (isNationClaimBossBarActive(client)) {
             escapingNationClaim = true;
@@ -4889,7 +4972,7 @@ public final class AutoMinerEngine {
                score -= 40;
             }
 
-            boolean isBorderDir = d == borderBlockedDir && (!allowBorderFallback || activeSectorBar);
+            boolean isBorderDir = (d == borderBlockedDir || Barrier.distance(feet, d) <= WALL_AHEAD) && (!allowBorderFallback || activeSectorBar);
             if (isBorderDir) {
                if (!activeSectorBar && open > 0 && score > bestBorderScore) {
                   bestBorderScore = score;
@@ -6417,6 +6500,9 @@ public final class AutoMinerEngine {
          dropSpawnWaitBaseline = prevTickNonJunkCount >= 0 ? prevTickNonJunkCount : curNonJunkCount;
          dropSpawnWaitPos = immutable;
          dropSpawnWaitTicks = dropWaitTicks(player);
+         if (MinecraftClient.getInstance().world != null) {
+            noteDropNear(player, MinecraftClient.getInstance().world, config);
+         }
       }
 
       if (veinQueue.isEmpty()) {
@@ -7277,7 +7363,7 @@ public final class AutoMinerEngine {
          return true;
       } else if (MobGuard.isCreeperBehind(pos)) {
          return false;
-      } else if (state.getHardness(world, pos) < 0.0F) {
+      } else if (state.getHardness(world, pos) < 0.0F || Barrier.isBeyond(pos, 1)) {
          return false;
       } else if (!config.avoidAllHazards) {
          return true;

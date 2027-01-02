@@ -10,6 +10,7 @@ import java.util.function.Consumer;
 import java.util.function.DoubleConsumer;
 import java.util.function.IntConsumer;
 import net.minecraft.block.Block;
+import net.minecraft.block.Blocks;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.Click;
 import net.minecraft.client.gui.DrawContext;
@@ -638,6 +639,8 @@ public class AutoMinerScreen extends Screen {
       this.row(ctx, "Omijaj lawę, wodę i przepaście", "Także sypki piasek i żwir", this.cfg.avoidAllHazards, v -> this.cfg.avoidAllHazards = v, null);
       this.row(ctx, "Broń się przed mobami", "Walczy, ucieka przed wybuchem, zastawia tunel", this.cfg.mobGuard, v -> this.cfg.mobGuard = v, null);
       this.cy += 7;
+      this.wall(ctx);
+      this.cy += 7;
       this.heading(ctx, "Wyjdź z serwera, gdy");
       this.row(ctx, "zbliży się gracz", "Bliżej niż tyle bloków", this.cfg.disconnectOnPlayer, v -> this.cfg.disconnectOnPlayer = v, this.slider(this.cfg.playerDisconnectRadius, 10, 128, " m", v -> this.cfg.playerDisconnectRadius = v));
       this.row(ctx, "zostanie mało życia", "Tyle serc albo mniej", this.cfg.disconnectOnLowHealth, v -> this.cfg.disconnectOnLowHealth = v, this.pips("hud/heart/full", "hud/heart/half", "hud/heart/container", Math.round(this.cfg.minHealthHearts * 2.0F), 2, 20, v -> this.cfg.minHealthHearts = v / 2.0F));
@@ -646,6 +649,28 @@ public class AutoMinerScreen extends Screen {
       this.heading(ctx, "Kiedy pilnować");
       this.row(ctx, "Tylko podczas kopania", "Poza kopaniem bot nie wychodzi z serwera", this.cfg.safetyOnlyWhileMining, v -> this.cfg.safetyOnlyWhileMining = v, null);
       this.row(ctx, "Pomijaj postacie spoza listy Tab", "Na przykład boty ze spawna", this.cfg.ignoreNonTabPlayers, v -> this.cfg.ignoreNonTabPlayers = v, null);
+   }
+
+   /** Ściana sektora: bot rozpoznaje ją sam, a nietypowy blok można mu wskazać. */
+   private void wall(DrawContext ctx) {
+      this.heading(ctx, "Ściana sektora");
+      List<String> marked = List.copyOf(this.cfg.barrierBlocks);
+      Identifier key = marked.isEmpty() ? null : Identifier.tryParse(marked.getFirst());
+      Block first = key == null ? Blocks.BARRIER : Registries.BLOCK.get(key);
+      ctx.drawItem(new ItemStack(first), this.cx + 2, this.cy + 2);
+      String name = first.getName().getString() + (marked.size() > 1 ? " i jeszcze " + (marked.size() - 1) : "");
+      Ui.text(ctx, marked.isEmpty() ? "Bot rozpoznaje ją sam" : name, Ui.Font.BOLD, this.cx + 24, this.cy + 1, Ui.BONE);
+      Ui.text(ctx, marked.isEmpty() ? "Wskaż blok, jeśli jej nie widzi" : "Od tego bloku bot się oddala", Ui.Font.SMALL, this.cx + 24, this.cy + 12, Ui.ASH);
+      if (Ui.width("Wskaż ten, na który patrzę", Ui.Font.BOLD) + Ui.width("Zapomnij", Ui.Font.BOLD) + 150 > this.cw) {
+         this.cy += 25;
+      }
+
+      int w = this.button(ctx, this.cx + this.cw, this.cy, 0, 20, "Wskaż ten, na który patrzę", Look.PLAIN, () -> this.toast(AutoMinerClient.markBarrier(this.client)));
+      if (!marked.isEmpty()) {
+         this.button(ctx, this.cx + this.cw - w - 4, this.cy, 0, 20, "Zapomnij", Look.PLAIN, () -> this.change(this.cfg::clearBarrierBlocks));
+      }
+
+      this.cy += 25;
    }
 
    // ---- Wyniki ----

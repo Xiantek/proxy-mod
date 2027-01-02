@@ -131,7 +131,7 @@ Sam kopie tunele i żyły rud w zwykłym Minecrafcie. Kod jest w folderze `autom
 
 1. Zainstaluj [Fabric Loader](https://fabricmc.net/use/installer/) i [Fabric API](https://modrinth.com/mod/fabric-api)
    dla Minecrafta 1.21.11.
-2. Pobierz [`autominer-3.6.6+1.21.11.jar`](download/autominer-3.6.6%2B1.21.11.jar) do folderu `.minecraft/mods`.
+2. Pobierz [`autominer-3.6.7+1.21.11.jar`](download/autominer-3.6.7%2B1.21.11.jar) do folderu `.minecraft/mods`.
    Starszą wersję AutoMinera usuń z tego folderu. Ustawienia zostaną.
 
 ### Użycie
@@ -149,6 +149,8 @@ Sam kopie tunele i żyły rud w zwykłym Minecrafcie. Kod jest w folderze `autom
 - Sposób kopania dobiera się do Efficiency kilofa (progi 6 i 10). Mod kopie tak szybko, jak pozwala gra, i widzi rudy
   do 10 bloków w bok.
 - Przez przepaść i nad lawą buduje most z kamienia. Rudę przy wodzie wykopuje i zatyka dziurę, a przy lawie omija.
+- Ścianę sektora (bariery, bedrock, szkło, beton, wełna, obsydian) mod rozpoznaje sam: nie kopie w niej i odchodzi.
+  Gdy serwer używa innego bloku, popatrz na niego i w zakładce **Ochrona** kliknij **Wskaż ten, na który patrzę**.
 - Wszystko, czego nie zaznaczysz, także inne rudy, idzie do `/sell`. To, czego serwer nie kupi, trafia do `/kosz`.
   Jeden stos kamienia zostaje na mosty.
 - W kopalni mod broni się przed groźnymi mobami: walczy, ucieka przed wybuchem, a w tunelu zastawia się kamieniem.

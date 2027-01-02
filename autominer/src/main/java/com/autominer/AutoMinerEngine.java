@@ -281,6 +281,10 @@ public final class AutoMinerEngine {
    private static final it.unimi.dsi.fastutil.longs.Long2ByteOpenHashMap STAND = new it.unimi.dsi.fastutil.longs.Long2ByteOpenHashMap();
    private static final it.unimi.dsi.fastutil.longs.Long2ByteOpenHashMap BREAK = new it.unimi.dsi.fastutil.longs.Long2ByteOpenHashMap();
    private static final Map<BlockPos, Integer> oreFails = new HashMap<>();
+   private static final Map<BlockPos, Integer> oreIdleTicks = new HashMap<>();
+   private static final int ORE_IDLE_LIMIT = 45;
+   private static BlockPos oreArrival = null;
+   private static BlockPos oreArrivalFor = null;
    private static final Map<BlockPos, Long> oreMemory = new HashMap<>();
    /** Następny blok po tym, który bot właśnie kopie. Kamera zaczyna do niego jechać wcześniej. */
    /** Tak blisko w poziomie bot podchodzi, zanim stanie i zacznie kopać. */
@@ -348,6 +352,9 @@ public final class AutoMinerEngine {
    private static boolean stashSectorTransferred = false;
    private static long stashTransferGraceUntilMs = 0L;
    private static long nextStashTick = 0L;
+   /** Od kiedy jest dość rud na kurs. -1: jeszcze za mało. */
+   private static long stashDueTick = -1L;
+   private static long stashRetryTick = 0L;
    private static BlockPos stashPreTpPos = null;
    private static BlockPos stashBaseSpawnPos = null;
    private static BlockPos stashDropShaftPos = null;
@@ -742,6 +749,7 @@ public final class AutoMinerEngine {
          MobGuard.reset();
          Bridge.reset();
          oreFails.clear();
+         oreIdleTicks.clear();
          oreMemory.clear();
       }
    }
@@ -1983,6 +1991,27 @@ public final class AutoMinerEngine {
       detail = "otwieram /kosz...";
    }
 
+   /** Dość rud na kurs do skrzynki. Najpierw dokańcza to, co ma pod ręką, ale nie czeka na pełny ekwipunek. */
+   private static boolean isStashDue(ClientPlayerEntity player, AutoMinerConfig config) {
+      if (!config.autoStashGold || countStashOreStacks(player, config) < config.stashAtStacks) {
+         stashDueTick = -1L;
+         return false;
+      }
+
+      if (stashDueTick < 0L) {
+         stashDueTick = tickCounter;
+      }
+
+      long waited = tickCounter - stashDueTick;
+      boolean dropLeft = activeDropEntityId >= 0 || dropSpawnWaitTicks > 0;
+      return tickCounter >= nextStashTick
+         && tickCounter >= stashRetryTick
+         && tickCounter >= nextCommandTick
+         && player.isOnGround()
+         && (veinQueue.isEmpty() || waited > 200L)
+         && (!dropLeft || waited > 300L);
+   }
+
    private static boolean checkInventoryFullOrSell(MinecraftClient client, ClientPlayerEntity player, AutoMinerConfig config) {
       if (refusedCheckTick > 0L && tickCounter >= refusedCheckTick) {
          checkRefused(player);
@@ -1994,6 +2023,11 @@ public final class AutoMinerEngine {
             openTrash(client);
             return true;
          }
+      }
+
+      if (isStashDue(player, config)) {
+         startStashCycle(client, player, false);
+         return true;
       }
 
       int emptySlots = countEmptyMainSlots(player);
@@ -2047,13 +2081,13 @@ public final class AutoMinerEngine {
                boolean sellAndKoszDone = sellFinishedOrSkipped && (!config.autoSellJunk || !hasTrashJunk || koszAttemptsInRow >= 2);
                if (!sellAndKoszDone
                   || !config.autoStashGold
-                  || stashOreStacks < config.stashGoldThresholdStacks
+                  || stashOreStacks < Math.min(8, config.stashAtStacks)
                   || tickCounter < nextStashTick
                   || tickCounter < nextCommandTick
                   || emptySlots != 0 && (!veinQueue.isEmpty() || activeDropEntityId >= 0 || dropSpawnWaitTicks > 0)) {
                   if (emptySlots != 0 || !config.disconnectOnFullInv) {
                      return false;
-                  } else if (sellAndKoszDone && config.autoStashGold && stashOreStacks >= config.stashGoldThresholdStacks && stashFails < 3) {
+                  } else if (sellAndKoszDone && config.autoStashGold && stashOreStacks >= Math.min(8, config.stashAtStacks) && stashFails < 3) {
                      // Serwer nie przyjmuje komend jedna po drugiej, więc kurs rusza za chwilę.
                      releaseControls(client);
                      state = State.STASHING;
@@ -3162,6 +3196,7 @@ public final class AutoMinerEngine {
       boolean wasStandalone = stashStandalone;
       resetStashState();
       nextStashTick = tickCounter + 200L;
+      stashRetryTick = tickCounter + 3600L;
       stashFails++;
       if (chatMsg != null) {
          notifyPlayer(client, chatMsg);
@@ -3182,6 +3217,8 @@ public final class AutoMinerEngine {
       stashFails = moved > 0 ? 0 : stashFails + 1;
       resetStashState();
       nextStashTick = tickCounter + 240L;
+      // Pełna skrzynka albo brak dojścia: następny kurs dopiero po chwili, chyba że skończy się miejsce.
+      stashRetryTick = moved > 0 ? 0L : tickCounter + 3600L;
       path.clear();
       veinQueue.clear();
       tempBlocked.clear();
@@ -3772,12 +3809,24 @@ public final class AutoMinerEngine {
             return true;
          }
 
+         if (eye.squaredDistanceTo(oreCenter) <= 25.0 && !client.options.attackKey.isPressed() && oreIdleTicks.merge(targetOre, 1, Integer::sum) > ORE_IDLE_LIMIT) {
+            // Kręci się tuż obok i nic nie kopie, więc ruda jest poza zasięgiem, np. pod wodą. Idzie dalej.
+            oreIdleTicks.remove(targetOre);
+            oreFails.merge(targetOre, 3, Integer::sum);
+            postponeOre(targetOre);
+            activeOreTarget = null;
+            path.clear();
+            return !veinQueue.isEmpty();
+         }
+
          if (!closeEnough && !standingOnOre) {
             if (path.isEmpty() || !isPathValidForTarget(world, feet, path, targetOre, config)) {
                List<BlockPos> closePath = findSafePathToOre(world, feet, targetOre, config, true);
                if (closePath != null && !closePath.isEmpty()) {
                   path.clear();
                   path.addAll(closePath);
+                  oreArrival = path.peekLast();
+                  oreArrivalFor = targetOre;
                   walkStepTicks = 0;
                   lastWalkStep = null;
                }
@@ -3813,6 +3862,15 @@ public final class AutoMinerEngine {
             }
          }
 
+         if (feet.equals(oreArrival) && targetOre.equals(oreArrivalFor)) {
+            // Doszedł najbliżej, jak się da, a ruda dalej jest zasłonięta, np. wodą. Chodzenie w kółko nic nie da.
+            oreArrival = null;
+            postponeOre(targetOre);
+            activeOreTarget = null;
+            path.clear();
+            return !veinQueue.isEmpty();
+         }
+
          if (path.isEmpty() || !isPathValidForTarget(world, feet, path, targetOre, config)) {
             List<BlockPos> found = findSafePathToOre(world, feet, targetOre, config, false);
             if (found == null || found.isEmpty()) {
@@ -3824,6 +3882,8 @@ public final class AutoMinerEngine {
 
             path.clear();
             path.addAll(found);
+            oreArrival = path.peekLast();
+            oreArrivalFor = targetOre;
             walkStepTicks = 0;
             lastWalkStep = null;
          }
@@ -5222,7 +5282,8 @@ public final class AutoMinerEngine {
             } else {
                if (stalledTicks >= 82L) {
                   stuckRecoveryStage = 0;
-                  tempBlocked.clear();
+                  // Ruda, z którą nie wyszło już kilka razy, zostaje pominięta. Inaczej bot wracałby do niej bez końca.
+                  tempBlocked.keySet().removeIf(p -> oreFails.getOrDefault(p, 0) < 3);
                   recentFailedDirs.clear();
                   path.clear();
                   stuckBreakTarget = null;

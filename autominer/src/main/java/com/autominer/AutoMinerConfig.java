@@ -33,7 +33,7 @@ public class AutoMinerConfig {
    public int repairDurabilityThreshold = 50;
    public boolean autoSellJunk = true;
    public boolean autoStashGold = true;
-   public int stashGoldThresholdStacks = 8;
+   public int stashAtStacks = 15;
    /** Numer domu, w którym zapisuje się kopalnia. */
    public int mineHome = 5;
    /** Numer domu przy skrzynce. 0: zamiast domu jest komenda. */
@@ -169,7 +169,7 @@ public class AutoMinerConfig {
          this.mineHome = this.baseHome == 5 ? 4 : 5;
       }
 
-      this.stashGoldThresholdStacks = clampInt(this.stashGoldThresholdStacks, 1, 27);
+      this.stashAtStacks = clampInt(this.stashAtStacks, 1, 27);
       if (this.baseTpCommand != null && !this.baseTpCommand.trim().isEmpty()) {
          this.baseTpCommand = this.baseTpCommand.trim();
 

@@ -495,7 +495,7 @@ public class AutoMinerScreen extends Screen {
 
    private void base(DrawContext ctx) {
       this.route(ctx);
-      this.row(ctx, "Zanoś rudy do skrzynki", "Gdy ekwipunek jest pełny i ma tyle stosów rud", this.cfg.autoStashGold, v -> this.cfg.autoStashGold = v, this.counter(this.cfg.stashGoldThresholdStacks, " st.", 1, 27, v -> this.cfg.stashGoldThresholdStacks = v));
+      this.row(ctx, "Zanoś rudy do skrzynki", "Gdy uzbiera tyle stosów rud", this.cfg.autoStashGold, v -> this.cfg.autoStashGold = v, this.counter(this.cfg.stashAtStacks, " st.", 1, 27, v -> this.cfg.stashAtStacks = v));
       this.row(ctx, "Wróć do kopalni po śmierci", "Do miejsca sprzed ostatniego kursu", this.cfg.returnAfterDeath, v -> this.cfg.returnAfterDeath = v, null);
       this.cy += 7;
       this.heading(ctx, "Skrzynka");
